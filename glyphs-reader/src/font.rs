@@ -14,7 +14,7 @@ use std::str::FromStr;
 use std::sync::{LazyLock, Mutex};
 use std::{fs, path};
 
-use crate::glyphdata::{Category, GlyphData, GlyphsAppInfo, Subcategory};
+use crate::glyphdata::{Case, Category, GlyphData, GlyphsAppInfo, Subcategory, glyphs_app_parent};
 use ascii_plist_derive::FromPlist;
 use fontdrasil::types::WidthClass;
 use indexmap::{IndexMap, IndexSet};
@@ -418,8 +418,10 @@ pub struct Glyph {
     pub right_kern: Option<SmolStr>,
     pub category: Option<Category>,
     pub sub_category: Option<Subcategory>,
-    /// What Glyphs.app's glyph info says of this glyph, which FEA glyph
-    /// predicates compare where the source stores nothing. It can differ from
+    /// What Glyphs.app 4 says of this glyph where the source stores nothing,
+    /// which FEA glyph predicates compare: its glyph info
+    /// ([`GlyphData::glyphs_app_info`]), or for some multi-suffix names the
+    /// values of another glyph ([`glyphs_app_parent`]). It can differ from
     /// [`Self::category`], which follows glyphsLib.
     pub glyphs_app_info: GlyphsAppInfo,
     pub production_name: Option<SmolStr>,
@@ -450,6 +452,20 @@ pub struct SourceGlyphInfo {
 }
 
 impl Glyph {
+    /// The category, subcategory and case Glyphs.app gives this glyph: what
+    /// the source stores, else [`Self::glyphs_app_info`].
+    pub fn glyphs_app_values(&self) -> GlyphsAppInfo {
+        fn stored<T: FromStr>(value: &Option<SmolStr>) -> Option<T> {
+            value.as_deref().and_then(|value| T::from_str(value).ok())
+        }
+        let info = self.glyphs_app_info;
+        GlyphsAppInfo {
+            category: stored(&self.source_info.category).unwrap_or(info.category),
+            subcategory: stored(&self.source_info.sub_category).or(info.subcategory),
+            case: stored::<Case>(&self.source_info.case).unwrap_or(info.case),
+        }
+    }
+
     pub fn is_nonspacing_mark(&self) -> bool {
         matches!(
             (self.category, self.sub_category),
@@ -5541,6 +5557,23 @@ impl Font {
             }
             glyphs.insert(glyph.name.clone(), glyph);
         }
+        // Glyphs.app 4 gives some multi-suffix glyphs another glyph's values
+        let parents: Vec<_> = glyphs
+            .keys()
+            .filter_map(|name| {
+                let parent = glyphs_app_parent(name)?;
+                let values = match glyphs.get(parent) {
+                    Some(glyph) => glyph.glyphs_app_values(),
+                    None => glyph_data.glyphs_app_info(parent, &[]),
+                };
+                Some((name.clone(), values))
+            })
+            .collect();
+        for (name, values) in parents {
+            if let Some(glyph) = glyphs.get_mut(&name) {
+                glyph.glyphs_app_info = values;
+            }
+        }
 
         if let Some(feature) = from
             .classes
@@ -6689,6 +6722,160 @@ mod tests {
 
     fn glyphs3_dir() -> PathBuf {
         testdata_dir().join("glyphs3")
+    }
+
+    // Every glyph's `GSGlyph.category`, `.subCategory` and `.case` as Glyphs
+    // 4.1.1 reports them, read inside the app, for the FG-390 oracle source.
+    // Its feature predicates select exactly the glyphs these values match.
+    // Glyphs 3.5 differs on five, noted.
+    #[test]
+    fn glyphs_app_values_match_glyphs_4() {
+        let font = Font::load(&glyphs3_dir().join("GlyphsAppInfoOracle.glyphs")).unwrap();
+        for (name, category, subcategory, case) in [
+            (".notdef", Category::Separator, None, Case::NoCase),
+            (
+                "space",
+                Category::Separator,
+                Some(Subcategory::Space),
+                Case::NoCase,
+            ),
+            ("period", Category::Punctuation, None, Case::NoCase),
+            ("period.t01", Category::Punctuation, None, Case::NoCase),
+            ("exclam", Category::Punctuation, None, Case::Upper),
+            ("question", Category::Punctuation, None, Case::Upper),
+            ("question.ss12", Category::Punctuation, None, Case::Upper),
+            ("G", Category::Letter, None, Case::Upper),
+            ("G.ss07", Category::Letter, None, Case::Upper),
+            ("G.circled", Category::Symbol, None, Case::Upper),
+            ("G.circled.ss07", Category::Symbol, None, Case::Upper), // 3.5: Symbol/-/0
+            ("A.circled", Category::Symbol, None, Case::NoCase),
+            ("A.circled.ss07", Category::Symbol, None, Case::NoCase),
+            (
+                "eight",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::NoCase,
+            ),
+            (
+                "eight.dnom",
+                Category::Number,
+                Some(Subcategory::Fraction),
+                Case::Minor,
+            ),
+            (
+                "eight.dnom.ss11",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::NoCase,
+            ), // 3.5: Number/Fraction/4
+            (
+                "eight.numr.ss11",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::NoCase,
+            ), // 3.5: Number/Fraction/4
+            (
+                "zero",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::NoCase,
+            ),
+            (
+                "zero.dnom",
+                Category::Number,
+                Some(Subcategory::Fraction),
+                Case::Minor,
+            ),
+            (
+                "zero.dnom.zero",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::NoCase,
+            ), // 3.5: Number/Fraction/4
+            ("Aogonek", Category::Letter, None, Case::Upper),
+            ("Aogonek.loclNAV", Category::Letter, None, Case::Upper),
+            ("aogonek", Category::Letter, None, Case::Lower),
+            ("aogonek.loclNAV", Category::Letter, None, Case::Lower),
+            (
+                "florin",
+                Category::Symbol,
+                Some(Subcategory::Currency),
+                Case::NoCase,
+            ),
+            (
+                "florin.osf",
+                Category::Symbol,
+                Some(Subcategory::Currency),
+                Case::Lower,
+            ),
+            ("a", Category::Letter, None, Case::Lower),
+            ("a.sups", Category::Letter, None, Case::Minor),
+            ("a.subs", Category::Letter, None, Case::Minor),
+            ("a.sinf", Category::Letter, None, Case::Minor),
+            (
+                "a.numr",
+                Category::Letter,
+                Some(Subcategory::Fraction),
+                Case::Lower,
+            ),
+            (
+                "a.dnom",
+                Category::Letter,
+                Some(Subcategory::Fraction),
+                Case::Lower,
+            ),
+            (
+                "one",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::NoCase,
+            ),
+            (
+                "one.tosf",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::Lower,
+            ),
+            (
+                "one.tf",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::Upper,
+            ),
+            (
+                "one.lf",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::Upper,
+            ),
+            ("A", Category::Letter, None, Case::Upper),
+            ("A.sc", Category::Letter, None, Case::SmallCaps),
+            ("A.c2sc", Category::Letter, None, Case::SmallCaps),
+            ("a.smcp", Category::Letter, None, Case::SmallCaps),
+            ("A.case", Category::Letter, None, Case::Upper),
+            ("idotless_dotbelowcomb", Category::Letter, None, Case::Lower),
+            ("h_commaabovecomb", Category::Letter, None, Case::Lower),
+            (
+                "T_h",
+                Category::Letter,
+                Some(Subcategory::Ligature),
+                Case::Upper,
+            ),
+            ("u1DF01", Category::Letter, None, Case::Lower), // 3.5: Other/-/0
+            ("uni1D77", Category::Letter, None, Case::Lower),
+            ("b", Category::Symbol, None, Case::Lower),
+            ("c", Category::Letter, None, Case::Upper),
+        ] {
+            assert_eq!(
+                font.glyphs[name].glyphs_app_values(),
+                GlyphsAppInfo {
+                    category,
+                    subcategory,
+                    case
+                },
+                "{name}"
+            );
+        }
     }
 
     fn round(transform: Affine, digits: u8) -> Affine {

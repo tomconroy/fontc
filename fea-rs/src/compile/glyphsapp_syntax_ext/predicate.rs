@@ -45,6 +45,10 @@
 //!   have a codepoint. A glyph with no value for an attribute (see
 //!   [`crate::compile::VariationInfo::glyph_predicate_attr`]) equals only the
 //!   null, and no string operator (`beginswith`, `like`, ...) matches it.
+//! - **`case`** is a number in Glyphs.app (`GSCase`), which every glyph has,
+//!   compared with `==` or `!=` against the bare constants `noCase`, `upper`,
+//!   `lower`, `smallCaps` and `minor`. It is never null, and a quoted value
+//!   such as `"noCase"` equals no glyph's case (validation warns).
 //!
 //! glyphsLib's `TokenExpander` (`Lib/glyphsLib/builder/tokens.py`), which
 //! fontmake uses, differs from Glyphs.app in each of these, and we follow
@@ -57,14 +61,17 @@
 //!   `and`'s in its first operand's order;
 //! - it reads `nil` as the string "nil", so `unicode != nil` matches every
 //!   glyph, and it compares a missing value as the string "None" in the
-//!   string operators.
+//!   string operators;
+//! - it compares `case` as the string the source stores, and only that, so a
+//!   quoted `"lower"` works and a glyph that stores no case has none;
+//! - it types any bare word that *starts with* `yes`, `true`, `no` or `false`
+//!   as a boolean, so to it `case == noCase` compares with `False`.
 //!
-//! A bare (unquoted) value is otherwise a string. glyphsLib types a bare word
-//! that *starts with* `yes`, `true`, `no` or `false` as a boolean, and one that
-//! starts with a digit as an integer, either of which then compares unequal to
-//! every string (or raises), and NSPredicate gives such words meanings of its
-//! own too; validation rejects those spellings and tells the author to quote
-//! them.
+//! A bare (unquoted) value is otherwise a string. NSPredicate's boolean
+//! literals (`yes`, `no`, `true`, `false`, whole words in any case) and a bare
+//! word starting with a digit, which glyphsLib types as an integer, never equal
+//! a glyph attribute; validation rejects those spellings and tells the author
+//! to quote them.
 
 use smol_str::SmolStr;
 
@@ -89,6 +96,9 @@ enum Value {
     Text(SmolStr),
     /// NSPredicate's null, spelled as a bare `nil` or `null` in any case
     Null,
+    /// A quoted string compared with `case`, which Glyphs.app compares as a
+    /// number (`GSCase`), so that it equals no glyph's case
+    NeverEqual,
 }
 
 impl Expr {
@@ -106,8 +116,15 @@ impl Expr {
                         .expect("unsupported attributes are rejected by validation")
                 });
                 let value = clause.value();
+                let quoted = matches!(
+                    value,
+                    typed::GlyphsAppPredicateValue::DoubleQuoted(_)
+                        | typed::GlyphsAppPredicateValue::SingleQuoted(_)
+                );
                 let value = if is_null(&value) {
                     Value::Null
+                } else if quoted && attr == Some(GlyphPredicateAttr::Case) {
+                    Value::NeverEqual
                 } else {
                     Value::Text(value.text().into())
                 };
@@ -190,6 +207,14 @@ fn op_matches(op: &typed::GlyphsAppPredicateOp, got: Option<&str>, value: &Value
                 Op::Eq(_) => got.is_none(),
                 Op::Ne(_) => got.is_some(),
                 _ => unreachable!("null with '{}' is rejected by validation", op.text()),
+            };
+        }
+        // validation allows `case` only with `==` and `!=`
+        Value::NeverEqual => {
+            return match op {
+                Op::Eq(_) => false,
+                Op::Ne(_) => true,
+                _ => unreachable!("'case' with '{}' is rejected by validation", op.text()),
             };
         }
         Value::Text(value) => value.as_str(),
@@ -516,6 +541,26 @@ mod tests {
     }
 
     #[test]
+    fn quoted_case_equals_nothing() {
+        // Glyphs.app compares `case` as a number (`GSCase`), so a quoted
+        // string equals no glyph's case, while the bare constant does
+        let attrs = vec![
+            ("a", GlyphPredicateAttr::Case, "lower"),
+            ("A", GlyphPredicateAttr::Case, "noCase"),
+        ];
+        assert_eq!(
+            eval_with_attrs("case == noCase", &attr_sample(), &attrs),
+            vec![1]
+        );
+        assert!(eval_with_attrs("case == \"noCase\"", &attr_sample(), &attrs).is_empty());
+        assert!(eval_with_attrs("case == 'lower'", &attr_sample(), &attrs).is_empty());
+        assert_eq!(
+            eval_with_attrs("case != \"lower\"", &attr_sample(), &attrs),
+            vec![0, 1, 2, 3]
+        );
+    }
+
+    #[test]
     fn nil_is_null() {
         // a bare `nil` (or `null`, in any case) is NSPredicate's null, as in
         // Glyphs.app; glyphsLib reads it as the string "nil"
@@ -545,8 +590,8 @@ mod tests {
             vec![0]
         );
         assert_eq!(
-            eval_with_attrs("case == \"lower\"", &attr_sample(), &letters()),
-            vec![0]
+            eval_with_attrs("category == Letter", &attr_sample(), &letters()),
+            eval_with_attrs("category == \"Letter\"", &attr_sample(), &letters()),
         );
     }
 
@@ -600,13 +645,12 @@ mod tests {
     }
 
     #[test]
-    fn quoted_boolean_word_is_a_plain_string() {
-        // glyphsLib types a *bare* value starting with yes/true/no/false as a
-        // boolean (validation rejects all unquoted values). Quoting bypasses
-        // the boolean typing and selects the named glyph, as it does in
-        // glyphsLib.
+    fn word_starting_like_a_boolean_is_a_plain_string() {
+        // glyphsLib types a bare `noon` as False (a prefix match); to
+        // Glyphs.app, and so here, only the whole words are booleans
         let glyphs = [(0u16, "noon"), (1u16, "a")];
         assert_eq!(eval("name == \"noon\"", &glyphs), vec![0]);
+        assert_eq!(eval("name == noon", &glyphs), vec![0]);
     }
 
     // -- boolean structure: parentheses, negation, mixed connectives --

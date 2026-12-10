@@ -6607,7 +6607,9 @@ mod tests {
     // Where a glyph stores no category, subCategory or case, a predicate
     // compares the value Glyphs.app derives from its glyph data and the glyph
     // name, and a stored value (even `noCase`) wins. Glyphs 3.5 and 4.1.1
-    // exports of the same glyphs agree on every one of these.
+    // exports of the same glyphs agree on every one of these. Every glyph
+    // has a case, `noCase` when nothing gives it one, which `ss06` compares
+    // with the bare constant.
     #[test]
     fn glyph_predicate_class_from_derived_attributes() {
         let result = TestCompile::compile_source("glyphs3/GlyphPredicateDerived.glyphs");
@@ -6619,7 +6621,7 @@ mod tests {
                 "ss03: a.sc",
                 "ss04: A A.alt a a.sc b",
                 "ss05: one one.osf",
-                "ss06: space one period",
+                "ss06: space b c one period",
             ]
         );
     }

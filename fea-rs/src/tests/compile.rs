@@ -194,6 +194,49 @@ fn glyphs_predicate_ordering_on_attribute_is_rejected() {
     );
 }
 
+// `case` is a GSCase constant in Glyphs.app: the bare constants compare with
+// it, `noCase` included (glyphsLib's prefix match would make that a boolean).
+#[test]
+fn glyphs_predicate_case_constants() {
+    let attrs = [
+        ("a", GlyphPredicateAttr::Case, "lower"),
+        ("b", GlyphPredicateAttr::Case, "noCase"),
+    ];
+    let fea = "@a = [ $[case == noCase] ];\n@b = [ $[case != lower and case != nil] ];\n\
+               feature ss01 { sub @a by c; sub @b by d; } ss01;\n";
+    compile_fea_with_glyph_attrs(fea, "predicate_case_constants", &attrs)
+        .expect("bare case constants compile");
+    for (predicate, diagnostic) in [
+        ("case == Upper", "'Upper' is not a case"),
+        ("case == capital", "'capital' is not a case"),
+        (
+            "case beginswith upper",
+            "'beginswith' doesn't apply to 'case'",
+        ),
+        ("case like \"up*\"", "'like' doesn't apply to 'case'"),
+    ] {
+        let err = compile_fea_with_glyph_attrs(
+            &format!("@a = [ $[{predicate}] ];\nfeature ss01 {{ sub a by b; }} ss01;\n"),
+            "predicate_case_rejected",
+            &attrs,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{predicate} should be rejected"));
+        assert!(err.contains(diagnostic), "{predicate}: got\n{err}");
+    }
+}
+
+// A quoted case is a string, which Glyphs.app's numeric case never equals: it
+// builds (with a warning), selecting nothing. See predicate.rs's
+// `quoted_case_equals_nothing` for what it selects.
+#[test]
+fn glyphs_predicate_quoted_case_compiles() {
+    let attrs = [("b", GlyphPredicateAttr::Case, "noCase")];
+    let fea = "feature ss01 { sub [$[case == \"noCase\" or name == \"a\"]] by c; } ss01;\n";
+    compile_fea_with_glyph_attrs(fea, "predicate_quoted_case", &attrs)
+        .expect("a quoted case compiles");
+}
+
 // ... but the same operators are fine on the name, which every glyph has.
 #[test]
 fn glyphs_predicate_ordering_on_name_is_allowed() {

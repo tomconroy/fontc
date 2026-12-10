@@ -1703,9 +1703,9 @@ fn make_glyph_predicate_attrs(font: &Font) -> BTreeMap<GlyphName, GlyphPredicate
             let stored = &glyph.source_info;
             let info = &glyph.glyphs_app_info;
             let attrs = GlyphPredicateAttrs {
-                category: stored_or(&stored.category, info.category),
+                category: stored_or(&stored.category, Some(info.category)),
                 sub_category: stored_or(&stored.sub_category, info.subcategory),
-                case: stored_or(&stored.case, info.case),
+                case: stored_or(&stored.case, Some(info.case)),
                 unicode: glyph
                     .unicode
                     .first()

@@ -16,7 +16,7 @@ in ./test-data/compile-tests/mini-latin/bad/glyphs_predicate_rejected.fea at 13:
 13 | @c = [ $[name matches "^a"] ];
    |               ^^^^^^^
 
-error: the unquoted value 'true' is a boolean to glyphsLib, and never equals a glyph attribute: quote it to compare it as text
+error: the unquoted value 'true' is a boolean in a glyphs predicate, and never equals a glyph attribute: quote it to compare it as text
 in ./test-data/compile-tests/mini-latin/bad/glyphs_predicate_rejected.fea at 17:17
    | 
 17 | @d = [ $[name == true] ];
