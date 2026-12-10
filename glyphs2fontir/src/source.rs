@@ -1682,23 +1682,30 @@ fn get_number_values(
 
 /// What a FEA glyph predicate token may ask about each glyph.
 ///
-/// Only glyphs that set at least one attribute get an entry; the rest answer
-/// `None` for everything, which is what glyphsLib compares against (a `GSGlyph`
-/// attribute the file never set stays Python `None`).
+/// Each attribute is what Glyphs.app compares: the string the source stores,
+/// else what Glyphs.app's glyph info says, which knows `a.sc` is a `Letter` in
+/// `smallCaps` and `one.osf` a `Decimal Digit` in `lower` case. A glyph with no
+/// value for any attribute gets no entry, and answers null for everything.
+/// glyphsLib, by contrast, compares only stored values (an unset `GSGlyph`
+/// attribute is Python `None`).
 ///
-/// `unicode` is glyphsLib's `GSGlyph.unicode`: the glyph's first codepoint,
-/// formatted `%04X`, which is what glyphsLib stores for a Glyphs 3 file
-/// (`classes.py`, `_parse_unicode_dict`). We hold codepoints in a sorted set,
-/// so "first" here is the lowest, which differs from source order only for a
-/// glyph that lists several codepoints out of order.
+/// `unicode` is the glyph's first codepoint in source order, formatted `%04X`.
 fn make_glyph_predicate_attrs(font: &Font) -> BTreeMap<GlyphName, GlyphPredicateAttrs> {
+    fn stored_or(stored: &Option<SmolStr>, cooked: Option<impl ToString>) -> Option<SmolStr> {
+        stored
+            .clone()
+            .filter(|value| !value.is_empty())
+            .or_else(|| cooked.map(|value| SmolStr::new(value.to_string())))
+    }
     font.glyphs
         .values()
         .filter_map(|glyph| {
+            let stored = &glyph.source_info;
+            let info = &glyph.glyphs_app_info;
             let attrs = GlyphPredicateAttrs {
-                category: glyph.source_info.category.clone(),
-                sub_category: glyph.source_info.sub_category.clone(),
-                case: glyph.source_info.case.clone(),
+                category: stored_or(&stored.category, info.category),
+                sub_category: stored_or(&stored.sub_category, info.subcategory),
+                case: stored_or(&stored.case, info.case),
                 unicode: glyph
                     .unicode
                     .first()

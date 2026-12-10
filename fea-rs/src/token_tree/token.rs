@@ -322,6 +322,8 @@ pub enum Kind {
     GlyphsPredicateSingleQuotedValue,
     GlyphsPredicateAnd,
     GlyphsPredicateOr,
+    GlyphsPredicateNot,
+    GlyphsPredicateGroupNode,
 }
 
 impl Kind {
@@ -620,6 +622,8 @@ impl std::fmt::Display for Kind {
             }
             Self::GlyphsPredicateAnd => write!(f, "GlyphsPredicateAnd"),
             Self::GlyphsPredicateOr => write!(f, "GlyphsPredicateOr"),
+            Self::GlyphsPredicateNot => write!(f, "GlyphsPredicateNot"),
+            Self::GlyphsPredicateGroupNode => write!(f, "GlyphsPredicateGroupNode"),
         }
     }
 }

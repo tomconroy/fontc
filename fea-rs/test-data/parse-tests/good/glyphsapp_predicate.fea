@@ -18,6 +18,7 @@
     $[name == "a" or name == "b" or name == "c"]
     $[name == "a" and name == "b" and name == "c"]
     $[name ENDSWITH "case-insensitive" Or name contains "operator"]
+    $[name == "a" && name == "b" || name == "c"]
     @other B
 ];
 
@@ -26,7 +27,6 @@
     $[name == 123] $[name contains bare]
     $[name == café] $[name == NULL] $[name == mark]
     $[name matches "matches"] $[name MATCHES "case-insensitive-operator"]
-    $[name == "a" && name == "b" || name == "c"]
     $[category like "x"] $[script == "latn"] $[language == "x"]
     $[mark == "x"] $[language == NULL && mark == mark]
     $[NAME == "uppercase"]

@@ -33,3 +33,9 @@ in ./test-data/compile-tests/mini-latin/bad/glyphs_predicate_rejected.fea at 21:
    | 
 21 | @f = [ $[name like "[abc]*"] ];
    |                    ^^^^^^^^
+
+error: 'nil' is a null in a glyphs predicate, which only '==' and '!=' compare with: quote it to compare it as text
+in ./test-data/compile-tests/mini-latin/bad/glyphs_predicate_rejected.fea at 24:25
+   | 
+24 | @g = [ $[name beginswith nil] ];
+   |                          ^^^

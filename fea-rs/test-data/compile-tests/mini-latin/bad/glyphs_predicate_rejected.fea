@@ -20,6 +20,9 @@
 # character classes in a 'like' pattern are Python's, not ours
 @f = [ $[name like "[abc]*"] ];
 
+# a bare `nil` is a null, which only `==` and `!=` compare with
+@g = [ $[name beginswith nil] ];
+
 feature ss01 {
     sub a by b;
 } ss01;

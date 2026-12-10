@@ -151,6 +151,13 @@ fn glyph_class_list_member(parser: &mut Parser, recovery: TokenSet) -> bool {
 //    Both are deferred with the rest of #2052 and rejected here at parse time:
 //    `in`/`between` as an unknown operator, and the flipped spelling as a
 //    missing attribute, since a value cannot open a clause.
+//  - Parentheses, a negation of a parenthesized group, repeated negation and
+//    an unspaced `!name` are accepted, as Glyphs.app (NSPredicate) accepts
+//    them; glyphsLib rejects all four.
+//  - `and` binds tighter than `or`, as in Glyphs.app; glyphsLib groups from
+//    the right. That, member order and `nil` are where a predicate both
+//    toolchains accept evaluates differently; the module documentation of
+//    `compile::glyphsapp_syntax_ext::predicate` lists them.
 //  - Trailing tokens after a complete clause are a parse error; glyphsLib
 //    silently drops whatever its capture leaves unconsumed. fontc reports the
 //    problem rather than quietly selecting a different set.
@@ -160,10 +167,10 @@ fn glyph_class_list_member(parser: &mut Parser, recovery: TokenSet) -> bool {
 //    selects `a` -- and a value the FEA lexer split into several tokens
 //    (`09`, `123abc`) is not a value.
 //
-// None of these lets a predicate that both toolchains accept select different
-// glyphs: where glyphsLib silently evaluates something other than what was
-// written (dropped trailing input, boolean/integer typing of bare words),
-// fontc reports an error instead. They are documented, not fixed.
+// None of the other entries lets a predicate that both toolchains accept
+// select different glyphs: where glyphsLib silently evaluates something other
+// than what was written (dropped trailing input, boolean/integer typing of
+// bare words), fontc reports an error instead. They are documented, not fixed.
 pub(crate) fn eat_glyphs_predicate(parser: &mut Parser, recovery: TokenSet) -> bool {
     let recovery = recovery.add(Kind::RSquare);
     parser.in_node(AstKind::GlyphsPredicateNode, |parser| {
@@ -171,46 +178,58 @@ pub(crate) fn eat_glyphs_predicate(parser: &mut Parser, recovery: TokenSet) -> b
         assert!(parser.eat(Kind::Dollar));
         assert!(parser.eat(Kind::LSquare));
 
-        if !eat_glyphs_predicate_clause(parser, recovery) {
+        if !eat_glyphs_predicate_expr(parser, recovery, Kind::RSquare) {
             parser.eat_until(recovery);
-            parser.expect_recover(Kind::RSquare, recovery);
-            return;
         }
-
-        while !parser.matches(0, Kind::RSquare) && !parser.at_eof() {
-            if !eat_glyphs_predicate_connective(parser) {
-                parser.err("expected predicate connective or ']'");
-                parser.eat_until(recovery);
-                break;
-            }
-            if !eat_glyphs_predicate_clause(parser, recovery) {
-                parser.eat_until(recovery);
-                break;
-            }
-        }
-
         parser.expect_recover(Kind::RSquare, recovery);
     });
     true
 }
 
-fn eat_glyphs_predicate_clause(parser: &mut Parser, recovery: TokenSet) -> bool {
-    if parser.matches(0, Kind::LParen) {
-        parser.err_recover(
-            "parenthesized predicates are not yet supported (see fontc#2052)",
-            recovery,
-        );
-        return false;
+// An expression is operands joined by connectives, kept flat in the tree:
+//
+//   expr    := operand (connective operand)*
+//   operand := not* (clause | '(' expr ')')
+//
+// Only a parenthesized group gets a node of its own. Precedence (`not` binds
+// tighter than `and`, which binds tighter than `or`) is applied when the tree
+// is read, in `typed::GlyphsAppPredicate::expr`, so it lives in one place.
+//
+// Returns `false` after reporting an error, leaving recovery to the caller.
+fn eat_glyphs_predicate_expr(parser: &mut Parser, recovery: TokenSet, close: Kind) -> bool {
+    loop {
+        if !eat_glyphs_predicate_operand(parser, recovery) {
+            return false;
+        }
+        if parser.matches(0, close) || parser.at_eof() {
+            return true;
+        }
+        if !eat_glyphs_predicate_connective(parser) {
+            parser.err(if close == Kind::RParen {
+                "expected predicate connective or ')'"
+            } else {
+                "expected predicate connective or ']'"
+            });
+            return false;
+        }
     }
-    // A `not` word or a `!` (Bang) at the head of a clause is negation, deferred
-    // to #2052. Both `! name` and `!name` begin with a Bang (because `!` delimits
-    // idents), so the single Bang check covers both spellings.
-    if parser.current_token_text().eq_ignore_ascii_case("not") || parser.matches(0, Kind::Bang) {
-        parser.err_recover(
-            "negation (not/!) is not yet supported in predicates (see fontc#2052)",
-            recovery,
-        );
-        return false;
+}
+
+fn eat_glyphs_predicate_operand(parser: &mut Parser, recovery: TokenSet) -> bool {
+    // Any number of negations, each a `not` word (in any case) or a `!`. Both
+    // `! name` and `!name` begin with a Bang, because `!` delimits idents.
+    // glyphsLib only accepts a negation followed by whitespace, and a
+    // single one, on a single clause; NSPredicate takes all of these.
+    while parser.current_token_text().eq_ignore_ascii_case("not") || parser.matches(0, Kind::Bang) {
+        parser.eat_remap(parser.nth(0).kind, AstKind::GlyphsPredicateNot);
+    }
+
+    if parser.matches(0, Kind::LParen) {
+        return parser.in_node(AstKind::GlyphsPredicateGroupNode, |parser| {
+            assert!(parser.eat(Kind::LParen));
+            eat_glyphs_predicate_expr(parser, recovery.add(Kind::RParen), Kind::RParen)
+                && parser.expect(Kind::RParen)
+        });
     }
 
     parser.in_node(AstKind::GlyphsPredicateClauseNode, |parser| {
@@ -221,7 +240,14 @@ fn eat_glyphs_predicate_clause(parser: &mut Parser, recovery: TokenSet) -> bool 
 }
 
 fn expect_glyphs_predicate_attr(parser: &mut Parser) -> bool {
-    if !is_glyphs_predicate_word(parser.current_token_text()) {
+    let text = parser.current_token_text();
+    if text.eq_ignore_ascii_case("and") || text.eq_ignore_ascii_case("or") {
+        parser.err(format!(
+            "expected predicate attribute, found the connective '{text}'"
+        ));
+        return false;
+    }
+    if !is_glyphs_predicate_word(text) {
         parser.err("expected predicate attribute");
         return false;
     }

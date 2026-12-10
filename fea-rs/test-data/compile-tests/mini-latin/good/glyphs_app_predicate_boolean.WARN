@@ -1,0 +1,5 @@
+warning: 'and' binds tighter than 'or' in a glyphs predicate, as in Glyphs.app, but glyphsLib (fontmake) reads 'a and b or c' as 'a and (b or c)' and selects different glyphs: add parentheses to make the grouping explicit
+in compile-tests/mini-latin/good/glyphs_app_predicate_boolean.fea at 6:42
+  | 
+6 | @and_or = [ $[name == "a" and name == "b" or name == "c"] ];
+  |                                           ^^

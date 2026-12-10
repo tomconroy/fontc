@@ -57,9 +57,11 @@ pub trait VariationInfo {
 
     /// Glyphsapp only: one glyph's value for a [glyph predicate] attribute.
     ///
-    /// `None` means the source did not set the attribute for this glyph, which
-    /// is what glyphsLib compares against (an unset `GSGlyph` attribute is
-    /// Python `None`) and is distinct from setting it to the empty string.
+    /// The value is the one Glyphs.app's own export compares: what the source
+    /// stores for the glyph, else what Glyphs derives from its glyph data.
+    /// `None` means the glyph has no value at all (a glyph with no codepoint
+    /// has no `unicode`), which a predicate compares as null; it is distinct
+    /// from the empty string.
     ///
     /// [glyph predicate]: https://glyphsapp.com/learn/tokens#g-glyph-predicates
     fn glyph_predicate_attr(&self, glyph: &str, attr: GlyphPredicateAttr) -> Option<SmolStr>;
@@ -68,8 +70,8 @@ pub trait VariationInfo {
 /// A glyph attribute that a Glyphs.app [glyph predicate] token can compare.
 ///
 /// The glyph's `name` is not here: fea-rs answers that one itself. These are
-/// the attributes it needs a Glyphs.app source to answer, and every one of them
-/// is compared as the *source stored* it, never as fontc later derived it.
+/// the attributes it needs a Glyphs.app source to answer, each as Glyphs.app
+/// answers it (see [`VariationInfo::glyph_predicate_attr`]).
 ///
 /// [glyph predicate]: https://glyphsapp.com/learn/tokens#g-glyph-predicates
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -101,9 +103,8 @@ impl GlyphPredicateAttr {
 
     /// The attribute a predicate token spells `text`, if we support it.
     ///
-    /// Case-sensitive, because glyphsLib's object-matching regex is
-    /// (`tokens.py`, `gsglyph_predicate_object_re`): `Category` is not
-    /// `category` but an unknown attribute.
+    /// Case-sensitive, as attribute names are in Glyphs.app and glyphsLib:
+    /// `Category` is not `category` but an unknown attribute.
     pub fn from_token(text: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|attr| attr.name() == text)
     }

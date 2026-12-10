@@ -14,7 +14,7 @@ use std::str::FromStr;
 use std::sync::{LazyLock, Mutex};
 use std::{fs, path};
 
-use crate::glyphdata::{Category, GlyphData, Subcategory};
+use crate::glyphdata::{Category, GlyphData, GlyphsAppInfo, Subcategory};
 use ascii_plist_derive::FromPlist;
 use fontdrasil::types::WidthClass;
 use indexmap::{IndexMap, IndexSet};
@@ -418,27 +418,27 @@ pub struct Glyph {
     pub right_kern: Option<SmolStr>,
     pub category: Option<Category>,
     pub sub_category: Option<Subcategory>,
+    /// What Glyphs.app's glyph info says of this glyph, which FEA glyph
+    /// predicates compare where the source stores nothing. It can differ from
+    /// [`Self::category`], which follows glyphsLib.
+    pub glyphs_app_info: GlyphsAppInfo,
     pub production_name: Option<SmolStr>,
     /// If this is a smart component, these are the axe names -> user coords
     pub smart_component_axes: BTreeMap<SmolStr, RangeInclusive<i64>>,
     /// What the source itself said about this glyph, before any of our fallbacks.
     ///
-    /// See [`SourceGlyphInfo`]: FEA glyph predicates compare these, not the
-    /// cooked [`Self::category`]/[`Self::sub_category`].
+    /// See [`SourceGlyphInfo`]: FEA glyph predicates compare these where the
+    /// source set them, and the cooked values only where it did not.
     pub source_info: SourceGlyphInfo,
 }
 
 /// The glyph attributes a Glyphs.app source stores, exactly as it stored them.
 ///
-/// [`Glyph::category`] and [`Glyph::sub_category`] are *cooked*: when the source
-/// leaves them out we fill them in by looking the glyph up in the bundled
-/// GlyphData. A FEA glyph predicate token (`$[category == "Letter"]`) must not
-/// see those fallbacks -- glyphsLib's `TokenExpander` reads plain `GSGlyph`
-/// attributes, which stay `None` unless the file sets them
-/// ([`tokens.py`], `_get_value_for_glyph`) -- so the raw strings are kept here.
-/// `case` is here for the same reason and has no other use in fontc.
-///
-/// [`tokens.py`]: https://github.com/googlefonts/glyphsLib/blob/main/Lib/glyphsLib/builder/tokens.py
+/// [`Glyph::category`] and [`Glyph::sub_category`] are *cooked*: parsed, and
+/// filled in from the glyph data when the source leaves them out. A FEA glyph
+/// predicate token (`$[category == "Letter"]`) compares what Glyphs.app does:
+/// the stored string, exactly as written even when we don't know it, and only
+/// failing that [`Glyph::glyphs_app_info`]. So the raw strings are kept here.
 #[derive(Clone, Default, Debug, PartialEq, Eq, Hash)]
 pub struct SourceGlyphInfo {
     /// `category = Letter;`, unparsed; `None` if the source did not set it.
@@ -482,6 +482,7 @@ impl Glyph {
             right_kern,
             category,
             sub_category,
+            glyphs_app_info,
             smart_component_axes,
             source_info,
         } = self;
@@ -491,6 +492,7 @@ impl Glyph {
         std::mem::swap(right_kern, &mut other.right_kern);
         std::mem::swap(category, &mut other.category);
         std::mem::swap(sub_category, &mut other.sub_category);
+        std::mem::swap(glyphs_app_info, &mut other.glyphs_app_info);
         std::mem::swap(smart_component_axes, &mut other.smart_component_axes);
         // what the source said of the categories moves with them
         std::mem::swap(source_info, &mut other.source_info);
@@ -4877,7 +4879,7 @@ impl RawGlyph {
         // otherwise we look them up based on the bundled GlyphData.
         // (we use this info later to determine GDEF categories, zero the width
         // on non-spacing marks, etc)
-        fn parse_category<T>(s: Option<&str>, glyph: &SmolStr) -> Option<T>
+        fn parse_category<T>(s: Option<&str>, what: &str, glyph: &SmolStr) -> Option<T>
         where
             T: FromStr<Err = SmolStr>,
         {
@@ -4885,14 +4887,15 @@ impl RawGlyph {
                 Ok(x) => x,
                 // if we don't know a category ignore it and we'll compute it later
                 Err(err) => {
-                    log::warn!("Unknown category '{err}' for glyph '{glyph}'");
+                    log::warn!("Unknown {what} '{err}' for glyph '{glyph}'");
                     None
                 }
             }
         }
 
-        let mut category = parse_category(self.category.as_deref(), &self.glyphname);
-        let mut sub_category = parse_category(self.sub_category.as_deref(), &self.glyphname);
+        let mut category = parse_category(self.category.as_deref(), "category", &self.glyphname);
+        let mut sub_category =
+            parse_category(self.sub_category.as_deref(), "subCategory", &self.glyphname);
         let mut production_name = self.production_name;
         // keep what the source said, before any GlyphData fallback below
         let source_info = SourceGlyphInfo {
@@ -4932,6 +4935,8 @@ impl RawGlyph {
             production_name = production_name.or(result.production_name.map(Into::into));
         }
 
+        let glyphs_app_info = glyph_data.glyphs_app_info(&self.glyphname, &codepoints);
+
         let part_settings = self
             .parts_settings
             .iter()
@@ -4948,6 +4953,7 @@ impl RawGlyph {
             unicode: codepoints,
             category,
             sub_category,
+            glyphs_app_info,
             production_name,
             smart_component_axes: part_settings,
             source_info,

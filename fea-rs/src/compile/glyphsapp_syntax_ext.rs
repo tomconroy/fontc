@@ -2,7 +2,7 @@
 
 mod predicate;
 
-pub(crate) use predicate::evaluate_predicate;
+pub(crate) use predicate::{evaluate_predicate, is_null};
 
 use std::{
     collections::HashMap,

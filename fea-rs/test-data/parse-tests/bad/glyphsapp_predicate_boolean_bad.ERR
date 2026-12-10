@@ -1,0 +1,41 @@
+error: expected predicate connective or ')'
+in ./test-data/parse-tests/bad/glyphsapp_predicate_boolean_bad.fea at 2:27
+  | 
+2 | @unclosed = [$[(name == "x"]];
+  |                            ^
+
+error: expected predicate attribute
+in ./test-data/parse-tests/bad/glyphsapp_predicate_boolean_bad.fea at 3:19
+  | 
+3 | @empty_group = [$[()]];
+  |                    ^
+
+error: expected predicate connective or ']'
+in ./test-data/parse-tests/bad/glyphsapp_predicate_boolean_bad.fea at 4:29
+  | 
+4 | @stray_close = [$[name == "x")]];
+  |                              ^
+
+error: expected predicate attribute
+in ./test-data/parse-tests/bad/glyphsapp_predicate_boolean_bad.fea at 5:38
+  | 
+5 | @dangling_not = [$[name == "x" and not]];
+  |                                       ^
+
+error: expected predicate attribute, found the connective 'and'
+in ./test-data/parse-tests/bad/glyphsapp_predicate_boolean_bad.fea at 6:26
+  | 
+6 | @leading_connective = [$[(and name == "x")]];
+  |                           ^^^
+
+error: expected predicate connective or ']'
+in ./test-data/parse-tests/bad/glyphsapp_predicate_boolean_bad.fea at 7:34
+  | 
+7 | @no_connective = [$[(name == "a") (name == "b")]];
+  |                                   ^
+
+error: expected predicate connective or ']'
+in ./test-data/parse-tests/bad/glyphsapp_predicate_boolean_bad.fea at 8:35
+  | 
+8 | @not_after_clause = [$[name == "a" not name == "b"]];
+  |                                    ^^^
