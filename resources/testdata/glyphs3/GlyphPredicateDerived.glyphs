@@ -1,0 +1,139 @@
+{
+.formatVersion = 3;
+familyName = "Glyph Predicate Derived";
+features = (
+{
+code = "sub [$[case == upper]] by period;";
+tag = ss01;
+},
+{
+code = "sub [$[case == lower]] by period;";
+tag = ss02;
+},
+{
+code = "sub [$[case == smallCaps]] by period;";
+tag = ss03;
+},
+{
+code = "sub [$[category == \"Letter\"]] by period;";
+tag = ss04;
+},
+{
+code = "sub [$[subCategory == \"Decimal Digit\"]] by period;";
+tag = ss05;
+},
+{
+code = "sub [$[case == nil and unicode != nil]] by period;";
+tag = ss06;
+}
+);
+fontMaster = (
+{
+id = m01;
+name = Regular;
+}
+);
+glyphs = (
+{
+glyphname = space;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+unicode = 32;
+},
+{
+glyphname = A;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+unicode = 65;
+},
+{
+glyphname = "A.alt";
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+},
+{
+glyphname = a;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+unicode = 97;
+},
+{
+glyphname = "a.sc";
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+},
+{
+case = noCase;
+glyphname = b;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+unicode = 98;
+},
+{
+case = noCase;
+category = Symbol;
+glyphname = c;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+unicode = 99;
+},
+{
+glyphname = one;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+unicode = 49;
+},
+{
+glyphname = "one.osf";
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+},
+{
+glyphname = period;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+unicode = 46;
+}
+);
+unitsPerEm = 1000;
+}

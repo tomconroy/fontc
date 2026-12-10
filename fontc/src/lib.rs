@@ -6590,32 +6590,79 @@ mod tests {
         assert!(ss02.feature_params().is_none());
     }
 
-    // A Glyphs.app glyph predicate token selects glyphs by the attributes the
-    // *source* stores, so it needs `category`/`case`/`unicode` threaded all the
-    // way from glyphs-reader to fea-rs. The fixture's class is
+    // A Glyphs.app glyph predicate token selects glyphs by their attributes,
+    // so it needs `category`/`case`/`unicode` threaded all the way from
+    // glyphs-reader to fea-rs. The fixture's class is
     //     $[category like "Letter" && case == lower && unicode != nil]
-    // which glyphsLib expands to `a a.alt`: `A` is upper, `one` is a Number,
-    // `space` sets nothing, and `a.alt` -- which has no codepoint -- is in
-    // anyway, because glyphsLib types a bare `nil` as the string "nil", making
-    // that clause true of every glyph. The whole fixture is byte-identical to
-    // fontmake under ttx_diff.
+    // which Glyphs.app expands to `a`: `A` is upper, `one` is a Number, `space`
+    // is a Separator, and `a.alt` has no codepoint. (glyphsLib reads the bare
+    // `nil` as the string "nil", which makes that clause true of every glyph,
+    // so to fontmake the class is `a a.alt`.)
     #[test]
     fn glyph_predicate_class_from_source_attributes() {
         let result = TestCompile::compile_source("glyphs3/GlyphPredicateClass.glyphs");
-        let gsub = result.font().gsub().unwrap();
-        let lookups = gsub.lookup_list().unwrap();
-        let SubstitutionLookup::Single(sub) = lookups.lookups().get(0).unwrap() else {
-            panic!("expected a single substitution lookup");
-        };
-        let coverage = match sub.subtables().get(0).unwrap() {
-            SingleSubst::Format1(sub) => sub.coverage().unwrap(),
-            SingleSubst::Format2(sub) => sub.coverage().unwrap(),
-            _ => panic!("unexpected single substitution format"),
-        };
+        assert_eq!(predicate_coverages(&result), vec!["ss01: a"]);
+    }
+
+    // Where a glyph stores no category, subCategory or case, a predicate
+    // compares the value Glyphs.app derives from its glyph data and the glyph
+    // name, and a stored value (even `noCase`) wins. Glyphs 3.5 and 4.1.1
+    // exports of the same glyphs agree on every one of these.
+    #[test]
+    fn glyph_predicate_class_from_derived_attributes() {
+        let result = TestCompile::compile_source("glyphs3/GlyphPredicateDerived.glyphs");
         assert_eq!(
-            coverage.iter().collect::<Vec<_>>(),
-            vec![result.get_gid("a"), result.get_gid("a.alt")]
+            predicate_coverages(&result),
+            vec![
+                "ss01: A A.alt",
+                "ss02: a one.osf",
+                "ss03: a.sc",
+                "ss04: A A.alt a a.sc b",
+                "ss05: one one.osf",
+                "ss06: space one period",
+            ]
         );
+    }
+
+    /// Each feature's single-substitution coverage, as "tag: glyph glyph...",
+    /// in GID order.
+    fn predicate_coverages(result: &TestCompile) -> Vec<String> {
+        let font = result.font();
+        let gsub = font.gsub().unwrap();
+        let lookups = gsub.lookup_list().unwrap();
+        let features = gsub.feature_list().unwrap();
+        features
+            .feature_records()
+            .iter()
+            .map(|record| {
+                let feature = record.feature(features.offset_data()).unwrap();
+                let mut gids = Vec::new();
+                for index in feature.lookup_list_indices() {
+                    let SubstitutionLookup::Single(lookup) =
+                        lookups.lookups().get(index.get() as usize).unwrap()
+                    else {
+                        panic!("expected a single substitution lookup");
+                    };
+                    for subtable in lookup.subtables().iter() {
+                        let coverage = match subtable.unwrap() {
+                            SingleSubst::Format1(sub) => sub.coverage().unwrap(),
+                            SingleSubst::Format2(sub) => sub.coverage().unwrap(),
+                            _ => panic!("unexpected single substitution format"),
+                        };
+                        gids.extend(coverage.iter());
+                    }
+                }
+                gids.sort();
+                let glyphs: Vec<_> = gids
+                    .into_iter()
+                    .map(|gid| {
+                        let gid = GlyphId16::new(gid.to_u32() as u16);
+                        result.get_glyph_name(gid).unwrap().to_string()
+                    })
+                    .collect();
+                format!("{}: {}", record.feature_tag(), glyphs.join(" "))
+            })
+            .collect()
     }
 
     #[test]

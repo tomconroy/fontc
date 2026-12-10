@@ -30,23 +30,21 @@ pub type PostscriptNames = HashMap<GlyphName, GlyphName>;
 ///
 /// A Glyphs.app source can select glyphs into a FEA class with a predicate
 /// token, e.g. `@lc = [ $[category == "Letter" && case == lower] ];`. Every
-/// value here is the string the *source* stored (`None` when it stored
-/// nothing), because that is what glyphsLib compares: its `TokenExpander` reads
-/// plain `GSGlyph` attributes and never fontc's GlyphData-derived fallbacks.
-/// See <https://github.com/googlefonts/glyphsLib/blob/main/Lib/glyphsLib/builder/tokens.py>.
+/// value here is the one Glyphs.app compares: the string the source stored,
+/// else the value from the glyph data; `None` when the glyph has none.
 // NOTE: no `skip_serializing_if` here. IR is also written with bincode, which
 // is not self-describing: a field skipped on the way out is still read on the
 // way back in, and the whole stream desynchronizes.
 #[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq, Eq)]
 pub struct GlyphPredicateAttrs {
-    /// `category = Letter;`
+    /// e.g. `Letter`
     pub category: Option<SmolStr>,
-    /// `subCategory = Ligature;`
+    /// e.g. `Ligature`
     pub sub_category: Option<SmolStr>,
-    /// `case = lower;`
+    /// e.g. `lower`
     pub case: Option<SmolStr>,
-    /// The glyph's first codepoint, `%04X`-formatted like glyphsLib's
-    /// `GSGlyph.unicode`.
+    /// The glyph's first codepoint, `%04X`-formatted like Glyphs.app's
+    /// `unicode`.
     pub unicode: Option<SmolStr>,
 }
 
