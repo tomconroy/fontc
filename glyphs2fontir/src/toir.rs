@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
     str::FromStr,
     sync::OnceLock,
@@ -671,6 +671,100 @@ fn instantiate_on_master(font: &mut Font, full_name: &str) -> Result<(), Error> 
     let retained = font.retain_master(&master_id);
     debug_assert!(retained, "{master_id} is one of the font's masters");
     Ok(())
+}
+
+/// How many glyph names an error lists before it says how many more there are.
+const LISTED_GLYPHS: usize = 10;
+
+/// Fail when an exported glyph is drawn with a path stroke.
+///
+/// Glyphs expands a stroked path (one with a stroke width or height) into an
+/// outline on export; fontc doesn't, so the path would
+/// reach the font as the bare line it follows, a glyph with no area. A glyph
+/// counts when it draws a stroke itself, or uses a component that does, at
+/// any depth; one that doesn't export counts only through a glyph that does.
+/// A plain open path, without stroke attributes, is not a stroke: Glyphs
+/// exports it with no area too.
+///
+/// Asks of the font as it is built: after an instance's custom parameters
+/// (a removed glyph doesn't count) and its alternate layers. Not when the
+/// source is read, so that its instances can still be listed.
+pub(crate) fn refuse_stroked_paths(font: &Font) -> Result<(), Error> {
+    let draws_stroke = |glyph: &Glyph| {
+        glyph
+            .layers
+            .iter()
+            .chain(glyph.bracket_layers.iter())
+            .flat_map(|layer| layer.shapes.iter())
+            .any(|shape| matches!(shape, Shape::Path(path) if path.attributes.stroked))
+    };
+    let mut stroked: HashMap<&str, bool> = HashMap::new();
+    fn uses_stroke<'a>(
+        font: &'a Font,
+        name: &'a str,
+        draws_stroke: &dyn Fn(&Glyph) -> bool,
+        stroked: &mut HashMap<&'a str, bool>,
+        visiting: &mut HashSet<&'a str>,
+    ) -> bool {
+        if let Some(known) = stroked.get(name) {
+            return *known;
+        }
+        let Some(glyph) = font.glyphs.get(name) else {
+            return false;
+        };
+        // a component cycle is an error elsewhere; here it adds nothing
+        if !visiting.insert(name) {
+            return false;
+        }
+        let answer = draws_stroke(glyph)
+            || glyph
+                .layers
+                .iter()
+                .chain(glyph.bracket_layers.iter())
+                .flat_map(|layer| layer.shapes.iter())
+                .any(|shape| match shape {
+                    Shape::Component(component) => {
+                        uses_stroke(font, &component.name, draws_stroke, stroked, visiting)
+                    }
+                    Shape::Path(_) => false,
+                });
+        visiting.remove(name);
+        stroked.insert(name, answer);
+        answer
+    }
+    let mut offenders = Vec::new();
+    let mut visiting = HashSet::new();
+    for name in font.glyph_order.iter().chain(
+        font.glyphs
+            .keys()
+            .filter(|name| !font.glyph_order.contains(name)),
+    ) {
+        let Some(glyph) = font.glyphs.get(name) else {
+            continue;
+        };
+        if glyph.export
+            && !offenders.contains(&name.as_str())
+            && uses_stroke(font, name, &draws_stroke, &mut stroked, &mut visiting)
+        {
+            offenders.push(name.as_str());
+        }
+    }
+    if offenders.is_empty() {
+        return Ok(());
+    }
+    let mut glyphs = offenders
+        .iter()
+        .take(LISTED_GLYPHS)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if offenders.len() > LISTED_GLYPHS {
+        glyphs.push_str(&format!(" and {} more", offenders.len() - LISTED_GLYPHS));
+    }
+    Err(Error::StrokedPaths {
+        count: offenders.len(),
+        glyphs,
+    })
 }
 
 /// A [Font] with some prework to convert to IR predone.
@@ -2212,5 +2306,81 @@ mod tests {
             }
             other => panic!("expected Paint::Solid, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod stroked_paths {
+    use super::*;
+
+    const STROKED: &str =
+        r#"{ attr = { strokeWidth = 60; }; closed = 0; nodes = ((100,300,l), (500,300,l)); }"#;
+
+    /// A one-master font with glyphs `stroked0`..`stroked{n}`, each drawing
+    /// a stroke, plus `composite`, which uses `stroked0`, and an instance
+    /// with `params`.
+    fn font(n: usize, params: &str) -> Font {
+        let glyphs: String = (0..n)
+            .map(|i| {
+                format!(
+                    "{{ glyphname = stroked{i}; layers = ({{ layerId = m01; width = 600; shapes = ({STROKED}); }}); }},"
+                )
+            })
+            .collect();
+        Font::load_from_string(&format!(
+            r#"{{
+.formatVersion = 3;
+familyName = Test;
+fontMaster = ({{ id = m01; }});
+glyphs = ({glyphs}
+{{ glyphname = composite; layers = ({{ layerId = m01; width = 600; shapes = ({{ ref = stroked0; }}); }}); }}
+);
+instances = ({{ name = Regular; customParameters = ({params}); }});
+unitsPerEm = 1000;
+}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_long_list_is_cut_short() {
+        let error = refuse_stroked_paths(&font(12, "")).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "13 glyphs are drawn with path strokes, which fontc can't expand yet: stroked0, \
+             stroked1, stroked2, stroked3, stroked4, stroked5, stroked6, stroked7, stroked8, \
+             stroked9 and 3 more"
+        );
+    }
+
+    #[test]
+    fn one_glyph_is_one_glyph() {
+        let mut font = font(1, "");
+        font.glyphs.get_mut("composite").unwrap().export = false;
+        let error = refuse_stroked_paths(&font).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "1 glyph is drawn with path strokes, which fontc can't expand yet: stroked0"
+        );
+    }
+
+    #[test]
+    fn a_glyph_an_instance_removes_does_not_count() {
+        let mut font = font(
+            1,
+            r#"{ name = "Remove Glyphs"; value = ("stroked0", "composite"); }"#,
+        );
+        assert!(refuse_stroked_paths(&font).is_err());
+        font.apply_instance_parameters(0);
+        assert!(refuse_stroked_paths(&font).is_ok());
+    }
+
+    #[test]
+    fn a_component_brings_its_stroke_along() {
+        // the stroked glyph doesn't export, but the composite using it does
+        let mut font = font(1, "");
+        font.glyphs.get_mut("stroked0").unwrap().export = false;
+        let error = refuse_stroked_paths(&font).unwrap_err().to_string();
+        assert!(error.ends_with("expand yet: composite"), "{error}");
     }
 }

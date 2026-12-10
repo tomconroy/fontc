@@ -188,8 +188,15 @@ pub struct CustomParameters {
     pub color_palettes: Option<Vec<Vec<Color>>>,
     pub name_table_entries: Vec<NameTableEntry>,
     pub reencode_glyphs: Option<Vec<Reencoding>>,
-    /// The pairs of glyphs swapped by 'Rename Glyphs', e.g. `a=a.sc`.
+    /// The pairs of glyphs swapped by 'Rename Glyphs', e.g. `a=a.sc`, every
+    /// copy of the parameter's in order. Either side may hold one `*`
+    /// wildcard, as in `*.ss01=*`.
     pub rename_glyphs: Option<Vec<(SmolStr, SmolStr)>>,
+    /// The glyphs 'Remove Glyphs' leaves out of an instance, every copy of
+    /// the parameter's in order: names, or patterns with `*` wildcards.
+    pub remove_glyphs: Vec<SmolStr>,
+    /// The tags of the features 'Remove Features' leaves out of an instance.
+    pub remove_features: Vec<SmolStr>,
     /// The feature tag and new code of each 'Replace Feature', in order.
     pub replace_feature: Vec<(SmolStr, String)>,
     /// The prefix name and new code of each 'Replace Prefix', in order.
@@ -870,6 +877,13 @@ impl FromPlist for LayerAttributes {
 pub struct ShapeAttributes {
     pub gradient: Option<Gradient>,
     pub fill_color: Option<Color>,
+    /// Whether the shape is a path Glyphs draws with a stroke: one with a
+    /// stroke width or height in its `attr`, which Glyphs expands into an
+    /// outline on export. fontc doesn't expand strokes, so such a path would
+    /// reach the font as the bare line it follows. A stroke position or line
+    /// caps alone, which sources keep on filled paths (Merriweather's `Eng`
+    /// has `strokePos = 0`), don't make one.
+    pub stroked: bool,
 }
 
 impl ShapeAttributes {
@@ -1427,6 +1441,36 @@ impl PlistParamsExt for Plist {
     }
 }
 
+/// Whether `name` matches `pattern`, where each `*` matches any run of
+/// characters, as in Glyphs' glyph-name patterns (`*.ss01`, `*.cv0*`).
+fn wildcard_match(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let parts: Vec<_> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else {
+        // no '*' at all
+        return rest.is_empty();
+    };
+    for part in middle {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
+}
+
+/// What the `*` of a `{prefix}*{suffix}` pattern matches in `name`, if the
+/// pattern matches it; never empty.
+fn wildcard_stem<'a>(name: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
+    name.strip_prefix(prefix)?
+        .strip_suffix(suffix)
+        .filter(|stem| !stem.is_empty())
+}
+
 /// Split a 'Replace Feature' or 'Replace Prefix' value, `name; code`, at its
 /// first semicolon.
 fn split_replacement(value: &str) -> Option<(SmolStr, String)> {
@@ -1739,9 +1783,28 @@ impl RawCustomParameters {
                 "Reencode Glyphs" => {
                     add_and_report_issues!(reencode_glyphs, Plist::as_reencodings)
                 }
-                "Rename Glyphs" => {
-                    add_and_report_issues!(rename_glyphs, Plist::as_glyph_renames)
-                }
+                // Glyphs applies every copy of these, so a source can split
+                // one instance's renames or removals across several
+                "Rename Glyphs" => match value.as_glyph_renames() {
+                    Some(renames) => params
+                        .rename_glyphs
+                        .get_or_insert_with(Vec::new)
+                        .extend(renames),
+                    None => log::warn!("bad 'Rename Glyphs', ignored: {value:?}"),
+                },
+                "Remove Glyphs" => match value.as_vec_of_string() {
+                    Some(names) => params.remove_glyphs.extend(names),
+                    None => log::warn!("bad 'Remove Glyphs', ignored: {value:?}"),
+                },
+                // a list of tags, or (as glyphsLib also reads it) one tag
+                "Remove Features" => match value
+                    .as_str()
+                    .map(|tag| vec![SmolStr::from(tag)])
+                    .or_else(|| value.as_vec_of_string())
+                {
+                    Some(tags) => params.remove_features.extend(tags),
+                    None => log::warn!("bad 'Remove Features', ignored: {value:?}"),
+                },
                 "Replace Feature" => match value.as_str().and_then(split_replacement) {
                     Some(replacement) => params.replace_feature.push(replacement),
                     None => log::warn!("bad 'Replace Feature', ignored: {value:?}"),
@@ -2243,6 +2306,10 @@ struct RawShapeAttributes {
     opacity: Option<f64>,
     /// v4
     compositing: Option<String>,
+    // Glyphs 3+: a path drawn with a stroke. Plist, not numbers: we only ask
+    // whether they are there.
+    stroke_width: Option<Plist>,
+    stroke_height: Option<Plist>,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, FromPlist)]
@@ -2381,6 +2448,7 @@ impl RawShapeAttributes {
                 .as_ref()
                 .map(|c| c.cook(format_version))
                 .transpose()?,
+            stroked: self.stroke_width.is_some() || self.stroke_height.is_some(),
         })
     }
 }
@@ -6072,12 +6140,80 @@ impl Font {
         let params = &self.instances[index].custom_parameters;
         let prefix_replacements = params.replace_prefix.clone();
         let feature_replacements = params.replace_feature.clone();
+        let removed_features = params.remove_features.clone();
         let renames = params.rename_glyphs.clone().unwrap_or_default();
         let reencodings = params.reencode_glyphs.clone().unwrap_or_default();
+        let removed_glyphs = params.remove_glyphs.clone();
         self.replace_prefixes(&prefix_replacements);
         self.replace_features(&feature_replacements);
+        self.remove_features(&removed_features);
+        let renames = self.expand_glyph_renames(&renames);
         self.rename_glyphs(&renames);
         self.reencode_glyphs(reencodings);
+        // last, so that a name a rename swapped a drawing into is what goes
+        self.remove_glyphs(&removed_glyphs);
+    }
+
+    /// Apply 'Remove Features': the features with these tags are not
+    /// compiled.
+    ///
+    /// Only the feature code the source holds; the features fontc writes
+    /// itself (`kern`, `mark`, `mkmk`) are not affected. A tag the font has
+    /// no feature for is ignored, as in Glyphs.
+    fn remove_features(&mut self, tags: &[SmolStr]) {
+        self.features.retain(
+            |feature| !matches!(&feature.kind, FeatureKind::Feature(tag) if tags.contains(tag)),
+        );
+    }
+
+    /// The 'Rename Glyphs' entries with their wildcards expanded against the
+    /// font's glyphs, in order.
+    ///
+    /// `*.ss01=*` stands for `a.ss01=a`, `b.ss01=b`, … for every glyph whose
+    /// name the left side matches, the `*` on the right taking what it
+    /// matched. An entry with more than one `*` on a side, or one on only one
+    /// side, is ignored with a warning.
+    fn expand_glyph_renames(&self, renames: &[(SmolStr, SmolStr)]) -> Vec<(SmolStr, SmolStr)> {
+        let mut expanded = Vec::new();
+        for (a, b) in renames {
+            let wildcards = (a.matches('*').count(), b.matches('*').count());
+            match wildcards {
+                (0, 0) => expanded.push((a.clone(), b.clone())),
+                (1, 1) => {
+                    let (prefix, suffix) = a.split_once('*').unwrap();
+                    for name in self.glyphs.keys() {
+                        if let Some(stem) = wildcard_stem(name, prefix, suffix) {
+                            expanded.push((name.clone(), b.replacen('*', stem, 1).into()));
+                        }
+                    }
+                }
+                _ => warn!(
+                    "'Rename Glyphs' entry '{a}={b}' needs one '*' on each side or none; skipped"
+                ),
+            }
+        }
+        expanded
+    }
+
+    /// Apply 'Remove Glyphs': the glyphs it names, or whose names match one
+    /// of its `*` patterns, don't export.
+    ///
+    /// Glyphs leaves them out of the instance. Not exporting is fontc's way of
+    /// saying the same thing: they are not in the font, and a component that
+    /// uses one is decomposed into the glyph that has it.
+    fn remove_glyphs(&mut self, patterns: &[SmolStr]) {
+        for pattern in patterns {
+            let mut matched = false;
+            for glyph in self.glyphs.values_mut() {
+                if wildcard_match(pattern, &glyph.name) {
+                    glyph.export = false;
+                    matched = true;
+                }
+            }
+            if !matched {
+                debug!("'Remove Glyphs' entry '{pattern}' matches no glyph");
+            }
+        }
     }
 
     /// Apply the default master's 'Replace Prefix' and 'Replace Feature' to the
@@ -11006,5 +11142,157 @@ mod replace_prefix_and_feature_tests {
     #[test]
     fn a_value_with_no_semicolon_is_ignored() {
         assert_eq!(None, split_replacement("Positioning"));
+    }
+}
+
+/// An instance's glyph-set parameters, as a static build of it applies them.
+#[cfg(test)]
+mod instance_glyph_parameters {
+    use super::*;
+
+    /// A one-master font with glyphs `a`, `b`, `a.ss01`, `b.ss01`, `c.cv01`
+    /// (each as wide as its index, to tell the drawings apart), the features
+    /// `ss01` and `liga`, and one instance with `params`.
+    fn font_with_instance(params: &str) -> Font {
+        let glyph = |name: &str, width: usize| {
+            format!(
+                "{{ glyphname = \"{name}\"; layers = ({{ layerId = m01; width = {width}; }}); }},"
+            )
+        };
+        let glyphs: String = ["a", "b", "a.ss01", "b.ss01", "c.cv01"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| glyph(name, i + 1))
+            .collect();
+        let mut font = Font::load_from_string(&format!(
+            r#"{{
+.formatVersion = 3;
+familyName = Test;
+fontMaster = ({{ id = m01; }});
+features = (
+{{ tag = ss01; code = "sub a by a.ss01;"; }},
+{{ tag = liga; code = "sub a b by c.cv01;"; }}
+);
+glyphs = ({glyphs});
+instances = ({{ name = Regular; customParameters = ({params}); }});
+unitsPerEm = 1000;
+}}"#
+        ))
+        .unwrap();
+        font.apply_instance_parameters(0);
+        font
+    }
+
+    fn width(font: &Font, name: &str) -> f64 {
+        font.glyphs[name].layers[0].width.into_inner()
+    }
+
+    fn exported(font: &Font) -> Vec<&str> {
+        font.glyphs
+            .values()
+            .filter(|glyph| glyph.export)
+            .map(|glyph| glyph.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn wildcards_match_any_run_of_characters() {
+        for (pattern, name, matches) in [
+            ("a", "a", true),
+            ("a", "a.ss01", false),
+            ("*.ss01", "a.ss01", true),
+            ("*.ss01", "a.ss01.ss02", false),
+            ("*.ss01*", "a.ss01.ss02", true),
+            ("*.cv0*", "c.cv01", true),
+            ("a*", "b", false),
+            ("*", "anything", true),
+            // the pattern's ends can't overlap
+            ("a*a", "a", false),
+        ] {
+            assert_eq!(wildcard_match(pattern, name), matches, "{pattern} ~ {name}");
+        }
+    }
+
+    #[test]
+    fn a_wildcard_rename_swaps_every_glyph_it_matches() {
+        let font = font_with_instance(r#"{ name = "Rename Glyphs"; value = ("*.ss01=*"); }"#);
+        assert_eq!(
+            (width(&font, "a"), width(&font, "a.ss01")),
+            (3.0, 1.0),
+            "a and a.ss01 swap"
+        );
+        assert_eq!((width(&font, "b"), width(&font, "b.ss01")), (4.0, 2.0));
+        assert_eq!(width(&font, "c.cv01"), 5.0, "c.cv01 has no c to swap with");
+    }
+
+    #[test]
+    fn every_copy_of_a_parameter_applies() {
+        let font = font_with_instance(
+            r#"{ name = "Rename Glyphs"; value = ("a=a.ss01"); },
+{ name = "Remove Glyphs"; value = ("*.cv01"); },
+{ name = "Rename Glyphs"; value = ("b=b.ss01"); },
+{ name = "Remove Glyphs"; value = ("*.ss01"); }"#,
+        );
+        assert_eq!((width(&font, "a"), width(&font, "b")), (3.0, 4.0));
+        assert_eq!(exported(&font), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn removed_glyphs_are_removed_after_renames() {
+        // what a source that swaps in its alternates and drops them says
+        let font = font_with_instance(
+            r#"{ name = "Remove Glyphs"; value = ("*.ss01"); },
+{ name = "Rename Glyphs"; value = ("*.ss01=*"); }"#,
+        );
+        assert_eq!(exported(&font), vec!["a", "b", "c.cv01"]);
+        assert_eq!(width(&font, "a"), 3.0, "the alternate's drawing stays");
+    }
+
+    #[test]
+    fn removed_features_are_not_compiled() {
+        let font = font_with_instance(r#"{ name = "Remove Features"; value = ("ss01"); }"#);
+        let tags: Vec<_> = font
+            .features
+            .iter()
+            .filter_map(|feature| match &feature.kind {
+                FeatureKind::Feature(tag) => Some(tag.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tags, vec!["liga"]);
+    }
+
+    #[test]
+    fn a_path_with_stroke_attributes_is_stroked() {
+        let font = Font::load_from_string(
+            r#"{
+.formatVersion = 3;
+familyName = Test;
+fontMaster = ({ id = m01; });
+glyphs = (
+{ glyphname = stroked; layers = ({ layerId = m01; width = 600; shapes = (
+{ attr = { lineCapEnd = "1"; lineCapStart = "1"; strokeHeight = 60; strokeWidth = 60; };
+closed = 0; nodes = ((100,300,l), (500,300,l)); }
+); }); },
+{ glyphname = open; layers = ({ layerId = m01; width = 600; shapes = (
+{ closed = 0; nodes = ((100,300,l), (500,300,l)); }
+); }); },
+{ glyphname = filled; layers = ({ layerId = m01; width = 600; shapes = (
+{ attr = { strokePos = 0; lineCapStart = "1"; };
+closed = 1; nodes = ((100,300,l), (500,300,l), (500,0,l)); }
+); }); }
+);
+unitsPerEm = 1000;
+}"#,
+        )
+        .unwrap();
+        let stroked = |name: &str| match &font.glyphs[name].layers[0].shapes[0] {
+            Shape::Path(path) => path.attributes.stroked,
+            Shape::Component(_) => panic!("{name} draws a path"),
+        };
+        assert!(stroked("stroked"));
+        assert!(!stroked("open"));
+        // a stroke position or line caps without a width are not a stroke
+        assert!(!stroked("filled"));
     }
 }

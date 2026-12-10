@@ -121,6 +121,10 @@ pub struct Args {
     /// is the instance's name attribute, else its "{family} {style}", the
     /// family defaulting to the default source's, as fontmake names it.
     ///
+    /// When several instances have the name (one design listed once per
+    /// export), the first is built. A style name that several families share
+    /// selects nothing on a source without axes; give the full name.
+    ///
     /// An instance on a master is built from that master alone. One between
     /// masters is interpolated from the whole source. A bare style name
     /// ("Bold") or a user-space location ("wght=700,wdth=87.5", axes left out

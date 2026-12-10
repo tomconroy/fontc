@@ -1,0 +1,62 @@
+{
+color = 4;
+glyphname = hyphen;
+kernLeft = KO_hyphen;
+kernRight = KO_hyphen;
+layers = (
+{
+background = {
+shapes = (
+{
+closed = 1;
+nodes = (
+(197,215,o),
+(272,239,o),
+(365,245,cs),
+(396,247,o),
+(421,273,o),
+(421,305,cs),
+(421,338,o),
+(394,365,o),
+(361,365,cs),
+(296,365,o),
+(186,335,o),
+(115,311,cs),
+(58,287,o),
+(50,263,o),
+(50,230,cs),
+(50,194,o),
+(87,173,o),
+(128,189,cs)
+);
+}
+);
+};
+layerId = "DC44E50C-9AA1-421C-802C-D4D023281425";
+shapes = (
+{
+attr = {
+lineCapEnd = 1;
+lineCapStart = 1;
+strokeHeight = 60;
+strokeWidth = 60;
+};
+closed = 0;
+nodes = (
+(80,300,l),
+(420,300,l)
+);
+}
+);
+vertWidth = 0;
+width = 471;
+}
+);
+unicode = 45;
+userData = {
+KernOnSpecialSpacing = {
+L = hyphen;
+R = hyphen;
+};
+};
+}

@@ -1,0 +1,23 @@
+{
+glyphname = underscore;
+layers = (
+{
+layerId = "DC44E50C-9AA1-421C-802C-D4D023281425";
+shapes = (
+{
+pos = (0,-376);
+ref = endash;
+}
+);
+vertWidth = 0;
+width = 700;
+}
+);
+unicode = 95;
+userData = {
+KernOnSpecialSpacing = {
+L = NoKerning;
+R = NoKerning;
+};
+};
+}

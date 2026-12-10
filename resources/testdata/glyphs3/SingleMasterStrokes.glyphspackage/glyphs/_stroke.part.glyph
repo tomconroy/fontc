@@ -1,0 +1,25 @@
+{
+export = 0;
+glyphname = _stroke.part;
+layers = (
+{
+layerId = "DC44E50C-9AA1-421C-802C-D4D023281425";
+shapes = (
+{
+attr = {
+lineCapEnd = 1;
+lineCapStart = 1;
+strokeHeight = 60;
+strokeWidth = 60;
+};
+closed = 0;
+nodes = (
+(60,280,l),
+(440,280,l)
+);
+}
+);
+width = 500;
+}
+);
+}

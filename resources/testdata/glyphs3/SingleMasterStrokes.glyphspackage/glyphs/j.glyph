@@ -1,0 +1,52 @@
+{
+glyphname = j;
+kernLeft = KO_j;
+kernRight = KO_j;
+layers = (
+{
+anchors = (
+{
+name = top;
+pos = (122,650);
+}
+);
+background = {
+shapes = (
+{
+closed = 0;
+nodes = (
+(215,450,l),
+(266,293,o),
+(285,174,o),
+(285,49,cs),
+(285,-74,o),
+(237,-152,o),
+(149,-152,cs),
+(110,-152,o),
+(87,-145,o),
+(60,-127,cs)
+);
+},
+{
+closed = 0;
+nodes = (
+(146,825,l),
+(151,801,o),
+(160,770,o),
+(160,752,c)
+);
+}
+);
+};
+layerId = "DC44E50C-9AA1-421C-802C-D4D023281425";
+userData = {
+com.typemytype.robofont.Image.Sharpness = 0.4;
+};
+width = 257;
+}
+);
+unicode = 106;
+userData = {
+KernOnName = j;
+};
+}

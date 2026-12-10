@@ -49,8 +49,8 @@ use write_fonts::{
 
 use crate::stat::to_stat_axes;
 use crate::toir::{
-    FontInfo, design_location, instance_family_name, instance_full_name, static_instances,
-    to_ir_color, to_ir_contours_and_components, to_ir_features, to_ir_paint,
+    FontInfo, design_location, instance_family_name, instance_full_name, refuse_stroked_paths,
+    static_instances, to_ir_color, to_ir_contours_and_components, to_ir_features, to_ir_paint,
 };
 
 const UFO2FT_FILTERS: &str = "com.github.googlei18n.ufo2ft.filters";
@@ -256,6 +256,12 @@ impl Source for GlyphsIrSource {
             .into_iter()
             .map(|(index, _)| font.instances[index].name.clone())
             .collect()
+    }
+
+    /// Whether any axis of the source spans more than one location, before an
+    /// instance is selected.
+    fn has_variable_axes(&self) -> bool {
+        !self.font_info.axes.iter().all(|axis| axis.is_point())
     }
 }
 
@@ -556,7 +562,8 @@ fn to_ir_panose(raw: &[i64]) -> Panose {
 /// `Font::apply_default_master_feature_replacements` in glyphs-reader). An
 /// instance's are applied only when it is built from the master at its
 /// location (`Font::apply_instance_parameters`), like `Rename`/`Reencode
-/// Glyphs`; at an interpolated pin they are not.
+/// Glyphs`, `Remove Glyphs` and `Remove Features`; at an interpolated pin
+/// they are not.
 ///
 /// <https://github.com/googlefonts/glyphsLib/blob/main/Lib/glyphsLib/builder/custom_params.py#L314-L448>
 fn instance_overrides(inst: &Instance) -> InstanceOverrides {
@@ -875,6 +882,8 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
     fn exec(&self, context: &Context) -> Result<(), Error> {
         let font_info = self.0.font_info.as_ref();
         let font = &font_info.font;
+        // the first work to run, so the build fails before anything is made
+        refuse_stroked_paths(font)?;
         debug!(
             "Static metadata for {}",
             font.get_default_name("familyNames")
@@ -6295,9 +6304,11 @@ instances = ({ name = Regular; active = 0; }, { name = Regular; });
     }
 
     #[test]
-    fn instance_selection_rejects_duplicate_full_names() {
+    fn instance_selection_takes_the_first_of_duplicate_full_names() {
         // Two instances can share a full name when one names its family
-        // explicitly; there would be no way to pick either.
+        // explicitly, or when a source lists one design once per export
+        // folder. fontc builds one font per run, so it builds the first, as
+        // the fontgit fork decides (upstream refuses the name).
         let data = r#"{
 .formatVersion = 3;
 familyName = Example;
@@ -6309,10 +6320,7 @@ instances = (
 { name = Bold; }
 );
 }"#;
-        let message = select_instance(data, "Example Regular")
-            .expect_err("duplicate full names must not silently select one")
-            .to_string();
-        assert!(message.contains("Example Regular"), "{message}");
+        assert_eq!(selected_index(data, "Example Regular"), Some(0));
         // the other instance can still be selected
         assert_eq!(selected_index(data, "Example Bold"), Some(2));
     }
