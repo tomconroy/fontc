@@ -155,8 +155,9 @@ fn glyph_class_list_member(parser: &mut Parser, recovery: TokenSet) -> bool {
 //    an unspaced `!name` are accepted, as Glyphs.app (NSPredicate) accepts
 //    them; glyphsLib rejects all four.
 //  - `and` binds tighter than `or`, as in Glyphs.app; glyphsLib groups from
-//    the right. That, member order and `nil` are where a predicate both
-//    toolchains accept evaluates differently; the module documentation of
+//    the right. That, member order, `nil`, `case` and bare words that start
+//    like a boolean (`noCase`) are where a predicate both toolchains accept
+//    evaluates differently; the module documentation of
 //    `compile::glyphsapp_syntax_ext::predicate` lists them.
 //  - Trailing tokens after a complete clause are a parse error; glyphsLib
 //    silently drops whatever its capture leaves unconsumed. fontc reports the
@@ -169,8 +170,8 @@ fn glyph_class_list_member(parser: &mut Parser, recovery: TokenSet) -> bool {
 //
 // None of the other entries lets a predicate that both toolchains accept
 // select different glyphs: where glyphsLib silently evaluates something other
-// than what was written (dropped trailing input, boolean/integer typing of
-// bare words), fontc reports an error instead. They are documented, not fixed.
+// than what was written (dropped trailing input, integer typing of bare words),
+// fontc reports an error instead. They are documented, not fixed.
 pub(crate) fn eat_glyphs_predicate(parser: &mut Parser, recovery: TokenSet) -> bool {
     let recovery = recovery.add(Kind::RSquare);
     parser.in_node(AstKind::GlyphsPredicateNode, |parser| {

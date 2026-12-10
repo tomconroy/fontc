@@ -1,4 +1,4 @@
-# Unquoted values must be quoted: glyphsLib types `yes` as a boolean rather
-# than a string.
+# A bare boolean literal never equals a glyph attribute: `yes` is a boolean to
+# NSPredicate and to glyphsLib, so it must be quoted to compare as text.
 @x = [ $[name == yes] ];
 feature test { sub @x by a; } test;

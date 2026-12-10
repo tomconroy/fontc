@@ -80,7 +80,8 @@ pub enum GlyphPredicateAttr {
     Category,
     /// `subCategory`, e.g. `Ligature`
     SubCategory,
-    /// `case`, e.g. `lower`
+    /// `case`: one of `noCase`, `upper`, `lower`, `smallCaps` and `minor`, which
+    /// Glyphs.app gives every glyph
     Case,
     /// `unicode`: the first codepoint, `%04X`-formatted
     Unicode,

@@ -1393,6 +1393,12 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                     "unsupported glyphs predicate operator 'matches' (see fontc#2052)",
                 ),
             }
+            if attr_is_name == Some(false)
+                && GlyphPredicateAttr::from_token(attr.text()) == Some(GlyphPredicateAttr::Case)
+            {
+                self.validate_glyphs_predicate_case(clause);
+                continue;
+            }
             use typed::GlyphsAppPredicateValue as Value;
             let value = clause.value();
             match &value {
@@ -1405,14 +1411,13 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                      integer by glyphsLib, and never equals a glyph attribute: \
                      quote it to compare it as text",
                 ),
-                // ... nor the same for the words it types as booleans. Note
-                // that glyphsLib's match is a *prefix* one, so `noon` is False
-                // and not the string "noon".
+                // ... nor the same for NSPredicate's boolean literals, which
+                // glyphsLib also types as booleans
                 Value::Bare(token) if is_glyphs_boolean_word(token.text()) => self.error(
                     value.range(),
                     format!(
-                        "the unquoted value '{}' is a boolean to glyphsLib, and never \
-                         equals a glyph attribute: quote it to compare it as text",
+                        "the unquoted value '{}' is a boolean in a glyphs predicate, and \
+                         never equals a glyph attribute: quote it to compare it as text",
                         token.text()
                     ),
                 ),
@@ -1475,6 +1480,47 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
     /// unclosed brackets, `-` placement) to be reproduced faithfully, so a
     /// pattern that opens one is rejected rather than guessed at. No real
     /// source in the Google Fonts corpus uses one.
+    /// `case` is a number in Glyphs.app (`GSCase`), compared with the bare
+    /// constants `noCase`, `upper`, `lower`, `smallCaps` and `minor`. Every
+    /// glyph has one, so it is never null.
+    fn validate_glyphs_predicate_case(&mut self, clause: &typed::GlyphsAppPredicateClause) {
+        use typed::GlyphsAppPredicateOp as Op;
+        use typed::GlyphsAppPredicateValue as Value;
+        let op = clause.op();
+        if !matches!(op, Op::Eq(_) | Op::Ne(_)) {
+            self.error(
+                op.range(),
+                format!(
+                    "'{}' doesn't apply to 'case' in a glyphs predicate: a case is one of \
+                     the constants {GLYPHS_CASES}, compared with '==' or '!='",
+                    op.text()
+                ),
+            );
+            return;
+        }
+        let value = clause.value();
+        match &value {
+            _ if crate::compile::glyphsapp_syntax_ext::is_null(&value) => (),
+            Value::Bare(token) if GLYPHS_CASE_CONSTANTS.iter().any(|c| *c == token.text()) => (),
+            Value::DoubleQuoted(_) | Value::SingleQuoted(_) => self.warning(
+                value.range(),
+                format!(
+                    "Glyphs.app compares 'case' as a number, so the quoted '{}' never \
+                     equals it: use the bare constant ({GLYPHS_CASES}) to select glyphs",
+                    value.text()
+                ),
+            ),
+            _ => self.error(
+                value.range(),
+                format!(
+                    "'{}' is not a case: a glyphs predicate compares 'case' with one of \
+                     {GLYPHS_CASES}",
+                    value.text()
+                ),
+            ),
+        }
+    }
+
     fn validate_glyphs_predicate_like(&mut self, clause: &typed::GlyphsAppPredicateClause) {
         let value = clause.value();
         if value.text().contains('[') {
@@ -1793,18 +1839,22 @@ fn validate_os2_family_class(raw: u16) -> Result<u16, (u8, u8)> {
 
 /// Whether glyphsLib would type this bare predicate value as a boolean.
 ///
-/// `tokens.py`'s `_parse_value` matches `(?i)\s*(yes|true)` and
-/// `(?i)\s*(no|false)` with `re.match`, which is a *prefix* match, so `noon` is
-/// `False` rather than the string "noon". Every one of these compares unequal
-/// to any glyph attribute, so we reject them all rather than silently compile a
-/// clause that can only ever be false (or, for `beginswith` and friends, raise
-/// in glyphsLib).
+/// NSPredicate's boolean literals, `YES`, `NO`, `TRUE` and `FALSE` in any
+/// case. Each compares unequal to any glyph attribute, so we reject them rather
+/// than silently compile a clause that can only ever be false.
+///
+/// glyphsLib's `tokens.py` matches these with a *prefix* match, so to it a
+/// bare `noCase` or `notdef` is also a boolean; Glyphs.app reads `noCase` as
+/// the case constant, and we follow Glyphs.
 fn is_glyphs_boolean_word(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
     ["yes", "true", "no", "false"]
         .iter()
-        .any(|word| lower.starts_with(word))
+        .any(|word| text.eq_ignore_ascii_case(word))
 }
+
+/// The constants `case` compares with, Glyphs.app's `GSCase` values.
+const GLYPHS_CASE_CONSTANTS: &[&str] = &["noCase", "upper", "lower", "smallCaps", "minor"];
+const GLYPHS_CASES: &str = "noCase, upper, lower, smallCaps and minor";
 
 #[cfg(test)]
 mod tests {
@@ -1812,21 +1862,23 @@ mod tests {
 
     #[test]
     fn glyphs_boolean_words() {
-        // the prefix match is glyphsLib's, quirks and all: `noon` and
-        // `notdef` are `False` to it, not strings
-        for boolean in [
-            "yes",
-            "YES",
-            "true",
-            "no",
-            "false",
+        // whole words only: glyphsLib's prefix match would make `noCase` a
+        // boolean, which Glyphs.app reads as the case constant
+        for boolean in ["yes", "YES", "true", "No", "no", "false", "FALSE"] {
+            assert!(is_glyphs_boolean_word(boolean), "{boolean}");
+        }
+        for string in [
+            "nil",
+            "lower",
+            "upper",
+            "Letter",
+            "n",
+            "null",
+            "noCase",
             "noon",
             "notdef",
             "yesterday",
         ] {
-            assert!(is_glyphs_boolean_word(boolean), "{boolean}");
-        }
-        for string in ["nil", "lower", "upper", "Letter", "n", "null"] {
             assert!(!is_glyphs_boolean_word(string), "{string}");
         }
     }
