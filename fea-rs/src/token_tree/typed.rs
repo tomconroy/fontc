@@ -437,6 +437,8 @@ ast_node!(GlyphsAppPredicateClause, Kind::GlyphsPredicateClauseNode);
 ast_token!(GlyphsAppPredicateAttr, Kind::GlyphsPredicateAttr);
 ast_token!(GlyphsAppPredicateAnd, Kind::GlyphsPredicateAnd);
 ast_token!(GlyphsAppPredicateOr, Kind::GlyphsPredicateOr);
+ast_token!(GlyphsAppPredicateNot, Kind::GlyphsPredicateNot);
+ast_node!(GlyphsAppPredicateGroup, Kind::GlyphsPredicateGroupNode);
 
 // operators; the grammar fuses the multi-lexeme spellings into one token and
 // sorts the synonyms (`=`/`==`, `!=`/`<>`, `<=`/`=<`, `>=`/`=>`) into one kind
@@ -1912,13 +1914,102 @@ impl GlyphsAppNumberExpr {
     }
 }
 
-impl GlyphsAppPredicate {
-    pub(crate) fn clauses(&self) -> impl Iterator<Item = GlyphsAppPredicateClause> + '_ {
-        self.iter().filter_map(GlyphsAppPredicateClause::cast)
+/// A glyph predicate read as a boolean expression.
+///
+/// The parse tree keeps a predicate flat (operands, connectives and negations
+/// in source order, with a node only for each parenthesized group); this is
+/// that sequence with precedence applied, as NSPredicate applies it: `not`
+/// binds tighter than `and`, which binds tighter than `or`. A chain of one
+/// connective is a single n-ary node, its operands in source order.
+#[derive(Clone, Debug)]
+pub(crate) enum GlyphsAppPredicateExpr {
+    Clause(GlyphsAppPredicateClause),
+    Not(Box<GlyphsAppPredicateExpr>),
+    And(Vec<GlyphsAppPredicateExpr>),
+    Or(Vec<GlyphsAppPredicateExpr>),
+}
+
+impl GlyphsAppPredicateExpr {
+    /// Read one level of a predicate: the children of the predicate node or of
+    /// a group. The grammar guarantees the shape (operands separated by
+    /// connectives), and a tree with parse errors never reaches a reader.
+    fn from_children<'a>(children: impl Iterator<Item = &'a NodeOrToken>) -> Self {
+        // `a or b and c` is the `or` of `and` terms: collect the operands of
+        // the current `and` term, and close it at each `or`
+        let mut or_terms = Vec::new();
+        let mut and_terms = Vec::new();
+        let mut negations = 0;
+        for child in children {
+            let operand = if GlyphsAppPredicateNot::cast(child).is_some() {
+                negations += 1;
+                continue;
+            } else if let Some(clause) = GlyphsAppPredicateClause::cast(child) {
+                Self::Clause(clause)
+            } else if let Some(group) = GlyphsAppPredicateGroup::cast(child) {
+                Self::from_children(group.iter())
+            } else if let Some(GlyphsAppPredicateConnective::Or(_)) =
+                GlyphsAppPredicateConnective::cast(child)
+            {
+                or_terms.push(Self::chain(std::mem::take(&mut and_terms), Self::And));
+                continue;
+            } else {
+                // `and` connectives, delimiters and trivia
+                continue;
+            };
+            let operand = (0..negations).fold(operand, |expr, _| Self::Not(Box::new(expr)));
+            negations = 0;
+            and_terms.push(operand);
+        }
+        or_terms.push(Self::chain(and_terms, Self::And));
+        Self::chain(or_terms, Self::Or)
     }
 
+    /// One operand stands alone; several are joined by `join`.
+    fn chain(mut operands: Vec<Self>, join: fn(Vec<Self>) -> Self) -> Self {
+        assert!(!operands.is_empty(), "the grammar requires an operand");
+        if operands.len() == 1 {
+            operands.pop().unwrap()
+        } else {
+            join(operands)
+        }
+    }
+
+    /// Every clause, in source order.
+    pub(crate) fn clauses(&self) -> Vec<&GlyphsAppPredicateClause> {
+        fn visit<'a>(
+            expr: &'a GlyphsAppPredicateExpr,
+            out: &mut Vec<&'a GlyphsAppPredicateClause>,
+        ) {
+            match expr {
+                GlyphsAppPredicateExpr::Clause(clause) => out.push(clause),
+                GlyphsAppPredicateExpr::Not(inner) => visit(inner, out),
+                GlyphsAppPredicateExpr::And(operands) | GlyphsAppPredicateExpr::Or(operands) => {
+                    operands.iter().for_each(|operand| visit(operand, out))
+                }
+            }
+        }
+        let mut out = Vec::new();
+        visit(self, &mut out);
+        out
+    }
+}
+
+impl GlyphsAppPredicate {
+    /// The predicate as an expression, with precedence applied.
+    pub(crate) fn expr(&self) -> GlyphsAppPredicateExpr {
+        GlyphsAppPredicateExpr::from_children(self.iter())
+    }
+
+    /// The connectives at the top level, outside any parentheses.
     pub(crate) fn connectives(&self) -> impl Iterator<Item = GlyphsAppPredicateConnective> + '_ {
         self.iter().filter_map(GlyphsAppPredicateConnective::cast)
+    }
+
+    /// Whether the predicate has a parenthesized group anywhere.
+    pub(crate) fn has_groups(&self) -> bool {
+        // a group can only be nested in a group, so one level is enough
+        self.iter()
+            .any(|child| GlyphsAppPredicateGroup::cast(child).is_some())
     }
 }
 

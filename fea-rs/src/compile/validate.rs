@@ -1325,7 +1325,7 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
     /// predicate. Evaluation lives in
     /// [`crate::compile::glyphsapp_syntax_ext::evaluate_predicate`].
     fn validate_glyphs_predicate(&mut self, predicate: &typed::GlyphsAppPredicate) {
-        for clause in predicate.clauses() {
+        for clause in predicate.expr().clauses() {
             // glyphsLib's object regex is case-sensitive: `name` is an object,
             // `NAME` is a different (unknown) one.
             let attr = clause.attr();
@@ -1387,7 +1387,7 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                     );
                 }
                 Op::Lt(_) | Op::Le(_) | Op::Gt(_) | Op::Ge(_) => (),
-                Op::Like(_) => self.validate_glyphs_predicate_like(&clause),
+                Op::Like(_) => self.validate_glyphs_predicate_like(clause),
                 op @ Op::Matches(_) => self.error(
                     op.range(),
                     "unsupported glyphs predicate operator 'matches' (see fontc#2052)",
@@ -1435,19 +1435,29 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
             }
         }
 
-        // A flat chain of a single connective only; mixing `and` and `or` needs
-        // real precedence handling and is deferred.
-        let mut first_is_and: Option<bool> = None;
-        for conn in predicate.connectives() {
-            let is_and = matches!(conn, typed::GlyphsAppPredicateConnective::And(_));
-            match first_is_and {
-                None => first_is_and = Some(is_and),
-                Some(prev) if prev != is_and => self.error(
-                    conn.range(),
-                    "mixing 'and' and 'or' in a glyphs predicate is not yet \
-                     supported (see fontc#2052)",
-                ),
-                Some(_) => (),
+        // `and` binds tighter than `or`, as in Glyphs.app, so `a and b or c` is
+        // `(a and b) or c`. glyphsLib has no precedence and groups from the
+        // right, reading it as `a and (b or c)`: the same predicate, accepted
+        // by both, selects different glyphs. glyphsLib rejects parentheses, so
+        // only an unparenthesized predicate can diverge, and only where an
+        // `or` follows an `and` (with `a or b and c` the two agree).
+        if !predicate.has_groups() {
+            let mut seen_and = false;
+            for conn in predicate.connectives() {
+                match conn {
+                    typed::GlyphsAppPredicateConnective::And(_) => seen_and = true,
+                    typed::GlyphsAppPredicateConnective::Or(_) if seen_and => {
+                        self.warning(
+                            conn.range(),
+                            "'and' binds tighter than 'or' in a glyphs predicate, as in \
+                             Glyphs.app, but glyphsLib (fontmake) reads 'a and b or c' as \
+                             'a and (b or c)' and selects different glyphs: add \
+                             parentheses to make the grouping explicit",
+                        );
+                        break;
+                    }
+                    typed::GlyphsAppPredicateConnective::Or(_) => (),
+                }
             }
         }
     }

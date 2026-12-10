@@ -1,0 +1,15 @@
+# Glyphs.app predicates are NSPredicate boolean expressions: parentheses,
+# negation (`not` in any case, or `!`, spaced or not, repeated) and `and`
+# mixed with `or`. The tree keeps an expression flat, with a node for each
+# parenthesized group; precedence (`not`, then `and`, then `or`) is applied
+# when the predicate is read, in `typed::GlyphsAppPredicateExpr`.
+@parenthesized = [$[(name == "x")] $[((name == "x"))]];
+@not = [$[not name == "x"] $[NOT name == "x"] $[! name == "x"] $[!name == "x"]];
+@not_not = [$[not not name == "x"] $[!!name == "x"] $[! NOT name == "x"]];
+@mixed = [$[name == "a" and name == "b" or name == "c"] $[name == "a" || name == "b" && name == "c"]];
+@not_group = [$[NOT (name == "a" OR name == "b")] $[!(name == "a")]];
+@nested = [$[((name == "a" or name == "b") and not (name == "c")) or name == "d"]];
+
+# Borel (OFL, github.com/RosaWagner/Borel)
+@short = [$[(category like "Letter" && case==lower && (name endswith ".init" OR name endswith ".isol")) && NOT name beginswith "e"]];
+@link = [$[name endswith ".link" && NOT name like "e.link"]];

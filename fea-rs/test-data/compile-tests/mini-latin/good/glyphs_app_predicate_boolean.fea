@@ -1,0 +1,22 @@
+# Glyphs.app '$[...]' predicates are boolean expressions with NSPredicate
+# precedence: `not` binds tighter than `and`, and `and` tighter than `or`.
+
+# `(a and b) or c`, so only c. glyphsLib groups from the right and reads this
+# as `a and (b or c)`, which selects nothing: compiling it warns.
+@and_or = [ $[name == "a" and name == "b" or name == "c"] ];
+# `a or (b and c)`, so only a; here the two readings agree
+@or_and = [ $[name == "a" or name == "b" and name == "c"] ];
+# `(not a) and (a or b)`, so only b
+@not_and = [ $[not name == "a" and (name == "a" or name == "b")] ];
+# a negated group: the one-letter names from "x" on, except z
+@not_group = [ $[name like "?" and !(name < "x" || name == "z")] ];
+
+feature ss01 { sub @and_or by A; } ss01;
+feature ss02 { sub @or_and by B; } ss02;
+feature ss03 { sub @not_and by C; } ss03;
+feature ss04 { sub @not_group by D; } ss04;
+
+# Member order is observable in a class-to-class substitution.
+@digits = [two one zero];
+@old_style = [ $[(name == "two.osf" or name == "one.osf") and not name == "three.osf" or name == "zero.osf"] ];
+feature onum { sub @digits by @old_style; } onum;

@@ -1,0 +1,8 @@
+# malformed boolean structure in glyphs predicates
+@unclosed = [$[(name == "x"]];
+@empty_group = [$[()]];
+@stray_close = [$[name == "x")]];
+@dangling_not = [$[name == "x" and not]];
+@leading_connective = [$[(and name == "x")]];
+@no_connective = [$[(name == "a") (name == "b")]];
+@not_after_clause = [$[name == "a" not name == "b"]];
