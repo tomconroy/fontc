@@ -6323,10 +6323,23 @@ impl Font {
     /// `a.sc` is `a` moved down, `a` becomes `a.sc` moved down, not a
     /// composite of itself. Other glyphs keep their components by name, and
     /// so show the swapped drawing.
+    ///
+    /// When the font has `a` but no `b`, `a` is renamed `b`, as Glyphs does
+    /// (Marelle's `*.cv02=*.ss03` makes its `A.ss03` from `A.cv02`): the glyph
+    /// keeps its drawing, codepoints and categories, components and kerning
+    /// that named it name it anew, and it exports under its new name, with
+    /// no production name, as in Glyphs' exports.
     fn rename_glyphs(&mut self, renames: &[(SmolStr, SmolStr)]) {
         // for each swapped glyph, the name its drawing had before
         let mut origin: HashMap<SmolStr, SmolStr> = HashMap::new();
         for (a, b) in renames {
+            if self.glyphs.contains_key(a) && !self.glyphs.contains_key(b) {
+                self.move_glyph(a, b);
+                if let Some(from) = origin.remove(a) {
+                    origin.insert(b.clone(), from);
+                }
+                continue;
+            }
             if let Some(missing) = [a, b].into_iter().find(|n| !self.glyphs.contains_key(*n)) {
                 warn!(
                     "'Rename Glyphs' names '{missing}', which isn't in the font; '{a}={b}' skipped"
@@ -6366,6 +6379,45 @@ impl Font {
         }
         self.kerning_ltr.rename_glyphs(&new_names);
         self.kerning_rtl.rename_glyphs(&new_names);
+    }
+
+    /// Give the glyph `from` the name `to`, which no glyph has, in its place
+    /// in the glyph order and in every component and kerning pair that names
+    /// it.
+    fn move_glyph(&mut self, from: &SmolStr, to: &SmolStr) {
+        let mut glyph = self.glyphs.remove(from).unwrap();
+        glyph.name = to.clone();
+        // Glyphs' own exports: a glyph renamed this way goes by its new name,
+        // not a production name looked up for the old one, and exports
+        // whatever the old one did, export status being the name's (as it
+        // is in a swap; Marelle's `export = 0` `eight.case.lf.cv02` exports
+        // as `eight.case.lf.ss03`)
+        glyph.production_name = None;
+        glyph.export = true;
+        self.glyphs.insert(to.clone(), glyph);
+        for name in self.glyph_order.iter_mut().filter(|name| *name == from) {
+            *name = to.clone();
+        }
+        for shape in self
+            .glyphs
+            .values_mut()
+            .flat_map(|glyph| {
+                glyph
+                    .layers
+                    .iter_mut()
+                    .chain(glyph.bracket_layers.iter_mut())
+            })
+            .flat_map(|layer| layer.shapes.iter_mut())
+        {
+            if let Shape::Component(component) = shape
+                && component.name == *from
+            {
+                component.name = to.clone();
+            }
+        }
+        let renamed = HashMap::from([(from.clone(), to.clone())]);
+        self.kerning_ltr.rename_glyphs(&renamed);
+        self.kerning_rtl.rename_glyphs(&renamed);
     }
 
     /// Apply 'Reencode Glyphs', as Glyphs documents it: each entry replaces
@@ -11223,6 +11275,17 @@ unitsPerEm = 1000;
         );
         assert_eq!((width(&font, "b"), width(&font, "b.ss01")), (4.0, 2.0));
         assert_eq!(width(&font, "c.cv01"), 5.0, "c.cv01 has no c to swap with");
+    }
+
+    #[test]
+    fn a_rename_to_a_name_no_glyph_has_renames() {
+        let font = font_with_instance(r#"{ name = "Rename Glyphs"; value = ("*.cv01=*.ss03"); }"#);
+        assert!(!font.glyphs.contains_key("c.cv01"));
+        assert_eq!(width(&font, "c.ss03"), 5.0);
+        assert_eq!(font.glyphs["c.ss03"].name, "c.ss03");
+        assert!(font.glyphs["c.ss03"].export);
+        assert_eq!(font.glyphs["c.ss03"].production_name, None);
+        assert!(font.glyph_order.iter().all(|name| name != "c.cv01"));
     }
 
     #[test]

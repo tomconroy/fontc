@@ -6387,9 +6387,11 @@ instances = (
     }
 
     // Glyphs swaps the drawings and categories, and keeps the names,
-    // codepoints, export flags and production names. Like glyphsLib, we skip
-    // an entry for a missing glyph and apply the entries in turn, so "c=a"
-    // swaps with the drawing "a" has by then.
+    // codepoints, export flags and production names. We skip an entry whose
+    // first glyph is missing and apply the entries in turn, so "c=a" swaps
+    // with the drawing "a" has by then. (One whose second glyph is missing
+    // renames the first, as Glyphs does and glyphsLib doesn't; see
+    // glyphs-reader's `a_rename_to_a_name_no_glyph_has_renames`.)
     #[test]
     fn instance_applies_rename_glyphs() {
         let data = r#"{
@@ -6403,7 +6405,7 @@ glyphs = (
 );
 unitsPerEm = 1000;
 instances = (
-{ name = Regular; customParameters = ({ name = "Rename Glyphs"; value = ("a=b", "c=a", "b=zzz"); }); },
+{ name = Regular; customParameters = ({ name = "Rename Glyphs"; value = ("a=b", "c=a", "zzz=b"); }); },
 { name = Bold; }
 );
 }"#;
