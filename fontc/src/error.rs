@@ -50,6 +50,13 @@ pub enum Error {
     InstanceDeltaError(#[from] fontdrasil::variations::DeltaError),
     #[error("Selecting an instance is only supported for Glyphs and designspace sources")]
     InstanceUnsupported,
+    #[error(
+        "--instance \"{requested}\" is the style name of several instances; select one by its full name: {candidates}"
+    )]
+    AmbiguousInstance {
+        requested: String,
+        candidates: String,
+    },
     #[error("Custom glyph data is only supported for .glyphs or .glyphspackage files")]
     GlyphDataRequiresGlyphsSource,
 }

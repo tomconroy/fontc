@@ -1,0 +1,73 @@
+{
+color = 4;
+glyphname = C;
+kernLeft = KO_O;
+kernRight = KO_C;
+layers = (
+{
+anchors = (
+{
+name = bottom;
+pos = (326,0);
+},
+{
+name = top;
+pos = (369,700);
+}
+);
+backgroundImage = {
+imagePath = "../B_.png";
+pos = (-684,-300);
+scale = (2.6119,2.6119);
+};
+layerId = "DC44E50C-9AA1-421C-802C-D4D023281425";
+shapes = (
+{
+closed = 1;
+nodes = (
+(485,-10,o),
+(565,94,o),
+(565,142,cs),
+(565,157,o),
+(556,169,o),
+(539,169,cs),
+(498,169,o),
+(494,55,o),
+(329,55,cs),
+(208,55,o),
+(131,138,o),
+(131,288,cs),
+(131,471,o),
+(240,646,o),
+(398,646,cs),
+(459,646,o),
+(467,618,o),
+(467,590,cs),
+(467,558,o),
+(460,530,o),
+(490,530,cs),
+(520,530,o),
+(535,562,o),
+(535,595,cs),
+(535,665,o),
+(498,711,o),
+(400,711,cs),
+(201,711,o),
+(64,506,o),
+(64,289,cs),
+(64,121,o),
+(137,-10,o),
+(330,-10,cs)
+);
+}
+);
+userData = {
+com.typemytype.robofont.Image.Brightness = -0.3986;
+com.typemytype.robofont.Image.Sharpness = 0.4;
+};
+vertWidth = 0;
+width = 612;
+}
+);
+unicode = 67;
+}

@@ -1,0 +1,51 @@
+{
+glyphname = i;
+kernLeft = KO_i;
+kernRight = KO_i;
+layers = (
+{
+anchors = (
+{
+name = bottom;
+pos = (136,0);
+},
+{
+name = ogonek;
+pos = (159,0);
+},
+{
+name = top;
+pos = (136,652);
+}
+);
+background = {
+shapes = (
+{
+closed = 0;
+nodes = (
+(137,466,l),
+(139,328,o),
+(143,213,o),
+(142,53,c)
+);
+},
+{
+closed = 0;
+nodes = (
+(123,766,l),
+(130,757,o),
+(136,730,o),
+(156,712,cs)
+);
+}
+);
+};
+layerId = "DC44E50C-9AA1-421C-802C-D4D023281425";
+width = 276;
+}
+);
+unicode = 105;
+userData = {
+KernOnName = i;
+};
+}

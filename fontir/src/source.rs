@@ -81,13 +81,31 @@ pub trait Source {
     fn instance_style_names(&self) -> Vec<String> {
         Vec::new()
     }
+
+    /// Whether the font the source builds varies, as far as the source can
+    /// tell before any work runs.
+    ///
+    /// An instance the frontend cannot select is interpolated from the whole
+    /// source; when nothing varies there is nothing to interpolate, and the
+    /// frontend's own answer about the instance is the one to give. A source
+    /// that cannot tell says it varies.
+    fn has_variable_axes(&self) -> bool {
+        true
+    }
 }
 
 /// Find the instance named `requested` among `instances`.
 ///
 /// Returns its index in `instances`, as [`Source::instances`] lists them; the
 /// name must match exactly. The error says why there is no such instance: none
-/// has that name, listing the ones there are, or several do.
+/// has that name, listing the ones there are.
+///
+/// When several instances have the name, the first is built, with a warning.
+/// A source lists one design more than once when each copy goes to a
+/// different export, as a Glyphs source does with one instance per
+/// `Export Folder` (OTF, TTF, webfonts): the copies differ in what the
+/// export does with the font, not in which font it is, and fontc builds one
+/// font per run. fontmake's `-i` builds every match to the same path.
 pub fn find_instance(requested: &str, instances: &[String]) -> Result<usize, Error> {
     let invalid = |reason: String| {
         Err(Error::InvalidInstance {
@@ -103,6 +121,13 @@ pub fn find_instance(requested: &str, instances: &[String]) -> Result<usize, Err
         .collect();
     match matches.as_slice() {
         [index] => Ok(*index),
+        [first, ..] => {
+            log::warn!(
+                "{} instances are named \"{requested}\"; building the first",
+                matches.len()
+            );
+            Ok(*first)
+        }
         [] if instances.is_empty() => invalid("the source has no static instances".to_string()),
         [] => invalid(format!(
             "no instance has that name; available: {}",
@@ -111,10 +136,6 @@ pub fn find_instance(requested: &str, instances: &[String]) -> Result<usize, Err
                 .map(|name| format!("\"{name}\""))
                 .collect::<Vec<_>>()
                 .join(", ")
-        )),
-        _ => invalid(format!(
-            "{} instances have that name; rename or disable all but one",
-            matches.len()
         )),
     }
 }
@@ -149,18 +170,16 @@ mod tests {
     }
 
     #[test]
-    fn no_or_several_instances_by_that_name() {
+    fn no_instances_at_all() {
         let error = find_instance("A", &[]).unwrap_err().to_string();
         assert!(
             error.ends_with("the source has no static instances"),
             "{error}"
         );
-        let error = find_instance("A", &instances(&["A", "B", "A"]))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.ends_with("2 instances have that name; rename or disable all but one"),
-            "{error}"
-        );
+    }
+
+    #[test]
+    fn several_instances_by_that_name_build_the_first() {
+        assert_eq!(find_instance("A", &instances(&["B", "A", "A"])).unwrap(), 1);
     }
 }

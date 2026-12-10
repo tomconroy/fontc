@@ -1,0 +1,27 @@
+{
+color = 4;
+glyphname = emdash;
+layers = (
+{
+layerId = "DC44E50C-9AA1-421C-802C-D4D023281425";
+shapes = (
+{
+closed = 0;
+nodes = (
+(40,300,l),
+(960,300,l)
+);
+}
+);
+vertWidth = 0;
+width = 1000;
+}
+);
+unicode = 8212;
+userData = {
+KernOnSpecialSpacing = {
+L = NoKerning;
+R = NoKerning;
+};
+};
+}

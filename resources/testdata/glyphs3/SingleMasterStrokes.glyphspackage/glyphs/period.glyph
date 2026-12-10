@@ -1,0 +1,39 @@
+{
+color = 4;
+glyphname = period;
+kernLeft = KO_period;
+kernRight = KO_period;
+layers = (
+{
+layerId = "DC44E50C-9AA1-421C-802C-D4D023281425";
+shapes = (
+{
+closed = 1;
+nodes = (
+(169,-10,o),
+(182,16,o),
+(182,41,cs),
+(182,76,o),
+(153,119,o),
+(105,119,cs),
+(79,119,o),
+(57,99,o),
+(57,71,cs),
+(57,30,o),
+(93,-10,o),
+(135,-10,cs)
+);
+}
+);
+vertWidth = 0;
+width = 239;
+}
+);
+unicode = 46;
+userData = {
+KernOnSpecialSpacing = {
+L = period;
+R = period;
+};
+};
+}

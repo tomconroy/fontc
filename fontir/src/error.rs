@@ -87,6 +87,12 @@ pub enum Error {
     /// The instance requested with `--instance` can't be built from the source
     #[error("Cannot build instance \"{name}\": {reason}")]
     InvalidInstance { name: String, reason: String },
+    /// Exported glyphs are drawn with path strokes, which fontc can't expand.
+    ///
+    /// Building them anyway would put the line a stroke follows, with no
+    /// area, where the source draws an outline.
+    #[error("{count} {} drawn with path strokes, which fontc can't expand yet: {glyphs}", if *count == 1 { "glyph is" } else { "glyphs are" })]
+    StrokedPaths { count: usize, glyphs: String },
     #[error("Inconsistent palette size, [0] has {size_0}, [{n}] has {size_n}")]
     InconsistentPaletteLength {
         size_0: usize,

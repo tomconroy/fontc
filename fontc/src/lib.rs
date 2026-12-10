@@ -231,10 +231,15 @@ pub fn run(input: Input, source_options: &SourceOptions, options: Options) -> Re
 /// The frontend builds an instance it can take from one master, see
 /// [`Input::create_source`]. What it can't select is still built:
 ///
-/// * a style name that only one instance has stands for that instance;
+/// * a style name that only one instance has stands for that instance (or
+///   only one full name: copies of one instance count once);
 /// * an instance between masters, or a location (`wght=700`), is interpolated:
 ///   the whole source is read and its IR is pinned there, see the private
 ///   `instance` module.
+///
+/// A source where nothing varies has nothing to interpolate, so there a name
+/// the frontend can't select is an error: the frontend's, or, for a style name
+/// several families share, one listing their full names.
 fn create_source_or_pin(
     input: &Input,
     source_options: &SourceOptions,
@@ -259,15 +264,16 @@ fn create_source_or_pin(
         ..source_options.clone()
     })?;
 
-    // the instance that alone has this style name, by the name it is listed under
+    // the instances that have this style name, each full name once: a source
+    // that lists one design once per export still has only one to offer
     let listed = whole_source.instances();
-    let styled: Vec<_> = whole_source
-        .instance_style_names()
-        .into_iter()
-        .zip(&listed)
-        .filter(|(style, _)| style == requested)
-        .map(|(_, name)| name)
-        .collect();
+    let mut styled: Vec<&String> = Vec::new();
+    for (style, name) in whole_source.instance_style_names().iter().zip(&listed) {
+        if style == requested && !styled.contains(&name) {
+            styled.push(name);
+        }
+    }
+    let static_named = !whole_source.has_variable_axes() && matches!(spec, InstanceSpec::Named(_));
     if let ([name], false) = (styled.as_slice(), listed.iter().any(|n| n == requested)) {
         let by_name = SourceOptions {
             instance: Some(name.to_string()),
@@ -275,11 +281,32 @@ fn create_source_or_pin(
         };
         match input.create_source(&by_name) {
             Ok(source) => return Ok((source, options)),
+            Err(e @ Error::FontIrError(fontir::error::Error::InvalidInstance { .. }))
+                if static_named =>
+            {
+                return Err(e);
+            }
             Err(Error::FontIrError(fontir::error::Error::InvalidInstance { reason, .. })) => {
                 log::info!("Interpolating \"{name}\": {reason}");
             }
             Err(e) => return Err(e),
         }
+    } else if static_named {
+        // Nothing varies, so there is nothing to interpolate: every instance
+        // is built from the one master, by the frontend, and its answer
+        // stands. A style name that several families share names none of them.
+        return Err(if styled.len() > 1 {
+            Error::AmbiguousInstance {
+                requested: requested.to_string(),
+                candidates: styled
+                    .iter()
+                    .map(|name| format!("\"{name}\""))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            }
+        } else {
+            cant_select
+        });
     } else {
         log::info!("{cant_select}; interpolating \"{requested}\" from the whole source");
     }
@@ -10646,5 +10673,135 @@ mod tests {
                 .to_vec()
         };
         assert_eq!(glyf(style), glyf(listed));
+    }
+
+    // ---- --instance on a source with one master and no axes ----
+    //
+    // glyphs3/SingleMaster.glyphspackage was made by Glyphs 3.5 from Shantell
+    // Sans: one master, and instances "Regular" (twice, the second one for
+    // TrueType), "Regular" of the families "Shantell Single Tabular" (Rename
+    // Glyphs zero..nine=*.tnum) and "Shantell Single Caps" (Remove Glyphs
+    // a..z), "Display", and an inactive "Regular" of "Shantell Single Off".
+    // What is asserted here is what Glyphs' own export of each has.
+
+    const SINGLE_MASTER: &str = "glyphs3/SingleMaster.glyphspackage";
+
+    fn single_master_error(instance: &str) -> String {
+        let input = Input::new(&testdata_dir().join(SINGLE_MASTER)).unwrap();
+        let source_options = SourceOptions {
+            instance: Some(instance.to_string()),
+            ..Default::default()
+        };
+        match create_source_or_pin(&input, &source_options, Options::default()) {
+            Ok(_) => panic!("{instance} should not be selectable"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[rstest]
+    // two instances have this full name; the first is built
+    #[case("Shantell Single Regular", "Shantell Single", 83, true, 405)]
+    #[case(
+        "Shantell Single Tabular Regular",
+        "Shantell Single Tabular",
+        83,
+        true,
+        700
+    )]
+    #[case("Shantell Single Caps Regular", "Shantell Single Caps", 57, false, 405)]
+    #[case("Shantell Single Display", "Shantell Single Display", 83, true, 405)]
+    fn a_single_master_instance_is_built_by_its_full_name(
+        #[case] instance: &str,
+        #[case] family: &str,
+        #[case] num_glyphs: u16,
+        #[case] has_lowercase: bool,
+        #[case] one_advance: u16,
+    ) {
+        let mut result = TestCompile::new_with_source_options(
+            SINGLE_MASTER,
+            &SourceOptions {
+                instance: Some(instance.to_string()),
+                ..Default::default()
+            },
+            |options| options,
+        );
+        result.run();
+        let font = result.font();
+        assert!(font.fvar().is_err(), "{instance} must be static");
+        assert_eq!(
+            resolve_name(&font.name().unwrap(), NameId::FAMILY_NAME).as_deref(),
+            Some(family)
+        );
+        assert_eq!(font.maxp().unwrap().num_glyphs(), num_glyphs);
+        let charmap = font.charmap();
+        assert_eq!(charmap.map('a').is_some(), has_lowercase);
+        // Rename Glyphs swaps drawings, so the tabular font's "one" is wide
+        let one = charmap.map('1').unwrap();
+        assert_eq!(font.hmtx().unwrap().advance(one), Some(one_advance));
+    }
+
+    #[test]
+    fn a_style_name_one_family_has_is_selected_by_the_frontend() {
+        assert_eq!(resolved_instance(SINGLE_MASTER, "Display"), None);
+    }
+
+    #[test]
+    fn a_style_name_several_families_share_lists_their_full_names() {
+        let error = single_master_error("Regular");
+        assert_eq!(
+            error,
+            "--instance \"Regular\" is the style name of several instances; select one by its \
+             full name: \"Shantell Single Regular\", \"Shantell Single Tabular Regular\", \
+             \"Shantell Single Caps Regular\""
+        );
+    }
+
+    #[rstest]
+    #[case("Shantell Single Off Regular", "that instance is inactive")]
+    #[case("Nope", "no instance has that name")]
+    fn a_name_a_static_source_cannot_select_says_why(#[case] instance: &str, #[case] why: &str) {
+        let error = single_master_error(instance);
+        assert!(error.contains(why), "{error}");
+        assert!(!error.contains("variable"), "{error}");
+    }
+
+    #[test]
+    fn a_location_on_a_static_source_needs_a_variable_one() {
+        let input = Input::new(&testdata_dir().join(SINGLE_MASTER)).unwrap();
+        let source_options = SourceOptions {
+            instance: Some("wght=400".to_string()),
+            ..Default::default()
+        };
+        let (source, options) =
+            create_source_or_pin(&input, &source_options, Options::default()).unwrap();
+        let error = generate_font(source, options).unwrap_err().to_string();
+        assert!(error.contains("requires a variable source"), "{error}");
+    }
+
+    // glyphs3/SingleMasterStrokes.glyphspackage is the same source with
+    // stroked paths, made by Glyphs 3.5: "hyphen" draws one, "endash" uses
+    // the non-exporting "_stroke.part" that draws one, and "underscore" uses
+    // "endash". "_stroke.unused", stroked, is used by nothing and doesn't
+    // export; "emdash" is an open path without a stroke.
+
+    #[rstest]
+    #[case(None)]
+    #[case(Some("Shantell Single Strokes Display"))]
+    // its Remove Glyphs takes out only lowercase
+    #[case(Some("Shantell Single Caps Regular"))]
+    fn path_strokes_fail_the_build_naming_the_glyphs(#[case] instance: Option<&str>) {
+        let mut result = TestCompile::new_with_source_options(
+            "glyphs3/SingleMasterStrokes.glyphspackage",
+            &SourceOptions {
+                instance: instance.map(str::to_string),
+                ..Default::default()
+            },
+            |options| options,
+        );
+        assert_eq!(
+            result.run_expect_err().to_string(),
+            "3 glyphs are drawn with path strokes, which fontc can't expand yet: hyphen, endash, \
+             underscore"
+        );
     }
 }
