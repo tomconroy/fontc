@@ -23,7 +23,7 @@ code = "sub [$[subCategory == \"Decimal Digit\"]] by period;";
 tag = ss05;
 },
 {
-code = "sub [$[case == nil and unicode != nil]] by period;";
+code = "sub [$[case == noCase and unicode != nil]] by period;";
 tag = ss06;
 }
 );

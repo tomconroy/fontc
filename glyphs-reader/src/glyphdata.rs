@@ -406,12 +406,116 @@ pub struct QueryResult {
     pub production_name: Option<ProductionName>,
 }
 
-/// What Glyphs.app's glyph info says of a glyph: see [`GlyphData::glyphs_app_info`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// What Glyphs.app says of a glyph's category, subcategory and case: see
+/// [`GlyphData::glyphs_app_info`].
+///
+/// Every glyph has a category and a case in Glyphs.app (`Other` and `noCase`
+/// when nothing says otherwise); only the subcategory can be missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GlyphsAppInfo {
-    pub category: Option<Category>,
+    pub category: Category,
     pub subcategory: Option<Subcategory>,
-    pub case: Option<Case>,
+    pub case: Case,
+}
+
+impl Default for GlyphsAppInfo {
+    fn default() -> Self {
+        Self {
+            category: Category::Other,
+            subcategory: None,
+            case: Case::NoCase,
+        }
+    }
+}
+
+/// Where Glyphs.app's own glyph data disagrees with glyphsLib's copy of it,
+/// as Glyphs 3.5 and 4.1.1 answer `glyphInfoForName`.
+///
+/// glyphsLib's data lists `florin` only as an alternative name of `fhook`, a
+/// lower-case Letter; to Glyphs.app it is a currency symbol.
+const GLYPHS_APP_DATA: &[(&str, Category, Option<Subcategory>, Case)] = &[(
+    "florin",
+    Category::Symbol,
+    Some(Subcategory::Currency),
+    Case::NoCase,
+)];
+
+/// The glyph whose values Glyphs.app 4 gives a glyph, where that isn't the
+/// glyph's own info.
+///
+/// A name with two or more suffixes, the last of which are OpenType feature
+/// tags that don't set a case, takes the category, subcategory and case of
+/// the glyph named without those tags, stored values included:
+/// `G.circled.ss07` has those of `G.circled` (which may store `case = upper`),
+/// and `eight.dnom.ss11` those of `eight`, not the `Fraction` of the listed
+/// `eight.dnom`. A tag that sets a case (`case`, `sups`, `subs`, `sinf`,
+/// `smcp`, `c2sc`) stops the stripping, so `c.sups.ss07` has the values of
+/// `c.sups`. Glyphs 3.5 gives every glyph its own info instead
+/// ([`GlyphData::glyphs_app_info`]).
+///
+/// Glyphs 4.1.1 shows this for `ss05`–`ss07`, `ss10`–`ss12`, `zero`, `numr`,
+/// `dnom` and `loclCAT` (stripped) and for `case` and `sups` (kept); that
+/// every other feature tag behaves so is a reading of those.
+pub fn glyphs_app_parent(name: &str) -> Option<&str> {
+    if name.starts_with('.') || name.starts_with('_') || name.matches('.').count() < 2 {
+        return None;
+    }
+    let mut end = name.len();
+    while let Some(dot) = name[..end].rfind('.') {
+        if !is_feature_tag_suffix(&name[dot + 1..end]) {
+            break;
+        }
+        end = dot;
+    }
+    (end < name.len()).then(|| &name[..end])
+}
+
+/// Whether a glyph name suffix is an OpenType feature tag (`ss07`, `zero`,
+/// `dnom`, `cv12`, `loclNAV`) that doesn't set a case: see
+/// [`glyphs_app_parent`].
+fn is_feature_tag_suffix(suffix: &str) -> bool {
+    if matches!(suffix, "case" | "sups" | "subs" | "sinf" | "smcp" | "c2sc") {
+        return false;
+    }
+    // the registered tags, less ssNN/cvNN, which are matched by pattern
+    const TAGS: &[&str] = &[
+        "aalt", "abvf", "abvm", "abvs", "afrc", "akhn", "apkn", "blwf", "blwm", "blws", "c2pc",
+        "c2sc", "calt", "case", "ccmp", "cfar", "chws", "cjct", "clig", "cpct", "cpsp", "cswh",
+        "curs", "dist", "dlig", "dnom", "dtls", "expt", "falt", "fin2", "fin3", "fina", "flac",
+        "frac", "fwid", "half", "haln", "halt", "hist", "hkna", "hlig", "hngl", "hojo", "hwid",
+        "init", "isol", "ital", "jalt", "jp04", "jp78", "jp83", "jp90", "kern", "lfbd", "liga",
+        "ljmo", "lnum", "locl", "ltra", "ltrm", "mark", "med2", "medi", "mgrk", "mkmk", "mset",
+        "nalt", "nlck", "nukt", "numr", "onum", "opbd", "ordn", "ornm", "palt", "pcap", "pkna",
+        "pnum", "pref", "pres", "pstf", "psts", "pwid", "qwid", "rand", "rclt", "rkrf", "rlig",
+        "rphf", "rtbd", "rtla", "rtlm", "ruby", "rvrn", "salt", "sinf", "size", "smcp", "smpl",
+        "ssty", "stch", "subs", "sups", "swsh", "titl", "tjmo", "tnam", "tnum", "trad", "twid",
+        "unic", "valt", "vapk", "vatu", "vchw", "vert", "vhal", "vjmo", "vkna", "vkrt", "vpal",
+        "vrt2", "vrtr", "zero",
+    ];
+    let numbered = |prefix: &str, max: u32| {
+        suffix
+            .strip_prefix(prefix)
+            .filter(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| (1..=max).contains(&n))
+    };
+    TAGS.contains(&suffix)
+        || numbered("ss", 20)
+        || numbered("cv", 99)
+        // a language-specific form, `locl` and a language system tag
+        || suffix.strip_prefix("locl").is_some_and(|lang| {
+            (2..=4).contains(&lang.len()) && lang.bytes().all(|b| b.is_ascii_uppercase())
+        })
+}
+
+/// A listed entry as Glyphs.app has it: a missing category is `Other`, and a
+/// missing case `noCase`.
+fn entry_info(entry: &Entry) -> GlyphsAppInfo {
+    GlyphsAppInfo {
+        category: entry.category.unwrap_or(Category::Other),
+        subcategory: entry.subcategory,
+        case: entry.case.unwrap_or(Case::NoCase),
+    }
 }
 
 /// The case of the character a glyph name stands for (`a`, `uni0041`,
@@ -848,79 +952,87 @@ impl GlyphData {
             })
     }
 
-    /// What Glyphs.app's glyph info says of a glyph, which is what a FEA glyph
-    /// predicate (`$[case == lower]`) compares where the glyph stores nothing.
+    /// What Glyphs.app's glyph info says of a glyph (`glyphInfoForName`), which
+    /// a FEA glyph predicate (`$[case == lower]`) compares where the glyph
+    /// stores nothing. Glyphs 3.5 and 4.1.1 agree on it for every name checked
+    /// but one (`u1DF01`, which 4.1's data knows); [`glyphs_app_parent`] has
+    /// where 4.1 gives a glyph something else.
     ///
     /// A glyph the data lists, by name (the overrides first) or else by one of
-    /// its codepoints, has what the data says. Any other glyph is derived from
-    /// its name, as Glyphs 3.5 and 4.1.1 exports show:
+    /// its codepoints, has what the data says. Any other is derived from the
+    /// longest listed prefix of its name (`eight.dnom` for `eight.dnom.ss11`) and
+    /// its suffix, as [`Self::query`] derives a category:
     ///
-    /// - the base is the part before the first `.`, so `eight.dnom.ss11` is
-    ///   a `Decimal Digit` like `eight`, though `eight.dnom` is listed as a
-    ///   `Fraction`. ([`Self::query`] follows glyphsLib instead, which takes the
-    ///   longest listed prefix.) A ligature base is categorized as
-    ///   [`Self::query`] does it;
-    /// - the case comes from the suffix where it says one: `sc` is
-    ///   `smallCaps`, `osf` is `lower`, and `sups`, `subs`, `sinf`, `numr` and
-    ///   `dnom` are `minor`, as every such glyph in the data is. Otherwise it is
-    ///   the base's, a ligature's first component's, or the Unicode case of the
-    ///   character the base names (`u1DF01`).
+    /// - `sc`, `smcp` and `c2sc` make it `smallCaps`; `osf` and `tosf` `lower`;
+    ///   `tf`, `lf` and `case` `upper`; `sups`, `subs` and `sinf` `minor`;
+    ///   `numr` and `dnom` give it the subcategory `Fraction`;
+    /// - otherwise it has the base's case, a ligature's first component's case,
+    ///   or the Unicode case of the character the base names (`u1DF01`).
+    ///
+    /// Without any of those, it is an `Other` with no case.
     pub fn glyphs_app_info(&self, name: &str, codepoints: &[u32]) -> GlyphsAppInfo {
-        let listed = self.lookup_attributes(name).or_else(|| {
-            codepoints.iter().find_map(|cp| {
-                self.overrides
-                    .as_ref()
-                    .and_then(|overrides| overrides.codepoints.get(cp).cloned())
-                    .or_else(|| {
-                        bundled::find_pos_by_codepoint(*cp)
-                            .and_then(bundled::get)
-                            .map(Into::into)
-                    })
-            })
+        if let Some(info) = self.glyphs_app_listed(name) {
+            return info;
+        }
+        let by_codepoint = codepoints.iter().find_map(|cp| {
+            self.overrides
+                .as_ref()
+                .and_then(|overrides| overrides.codepoints.get(cp).cloned())
+                .or_else(|| {
+                    bundled::find_pos_by_codepoint(*cp)
+                        .and_then(bundled::get)
+                        .map(Into::into)
+                })
         });
-        if let Some(entry) = listed {
-            return GlyphsAppInfo {
-                category: entry.category,
-                subcategory: entry.subcategory,
-                case: entry.case,
-            };
+        if let Some(entry) = by_codepoint {
+            return entry_info(&entry);
         }
         // in Glyphs.app a '_' prefix means "no export"
-        if name.starts_with('_') {
+        if name.starts_with('_') || name.starts_with('.') {
             return GlyphsAppInfo::default();
         }
-        let (base, suffix) = name
-            .split_once('.')
-            .map_or((name, None), |(base, suffix)| (base, Some(suffix)));
-        if base.is_empty() {
-            return GlyphsAppInfo::default();
+        let (base, suffix) = self.split_glyph_suffix(name);
+        let mut info = self.glyphs_app_listed(base).unwrap_or_else(|| {
+            let (category, subcategory) = self.construct_category(base);
+            GlyphsAppInfo {
+                category: category.unwrap_or(Category::Other),
+                subcategory,
+                case: self.base_case(base).unwrap_or(Case::NoCase),
+            }
+        });
+        for part in suffix.into_iter().flat_map(|suffix| suffix.split('.')) {
+            match part {
+                "sc" | "smcp" | "c2sc" => info.case = Case::SmallCaps,
+                "osf" | "tosf" => info.case = Case::Lower,
+                "tf" | "lf" | "case" => info.case = Case::Upper,
+                "sups" | "subs" | "sinf" => info.case = Case::Minor,
+                "numr" | "dnom" => info.subcategory = Some(Subcategory::Fraction),
+                _ => (),
+            }
         }
-        let (category, subcategory) = self.construct_category(base);
-        let suffix_case = suffix
-            .into_iter()
-            .flat_map(|suffix| suffix.split('.'))
-            .find_map(|part| match part {
-                "sc" => Some(Case::SmallCaps),
-                "osf" => Some(Case::Lower),
-                "sups" | "subs" | "sinf" | "numr" | "dnom" => Some(Case::Minor),
-                _ => None,
-            });
-        GlyphsAppInfo {
-            category,
-            subcategory,
-            case: suffix_case.or_else(|| self.base_case(base)),
-        }
+        info
     }
 
-    /// The case of a suffixless name the data may not list.
-    fn base_case(&self, base: &str) -> Option<Case> {
-        if let Some(entry) = self.lookup_attributes(base) {
-            return entry.case;
+    /// A name Glyphs.app's data lists, as Glyphs.app has it.
+    fn glyphs_app_listed(&self, name: &str) -> Option<GlyphsAppInfo> {
+        if let Some((_, category, subcategory, case)) =
+            GLYPHS_APP_DATA.iter().find(|(listed, ..)| *listed == name)
+        {
+            return Some(GlyphsAppInfo {
+                category: *category,
+                subcategory: *subcategory,
+                case: *case,
+            });
         }
+        self.lookup_attributes(name).map(|entry| entry_info(&entry))
+    }
+
+    /// The case of a suffixless name the data doesn't list.
+    fn base_case(&self, base: &str) -> Option<Case> {
         if let Some(parts) = self.split_ligature_glyph_name(base) {
             let first = parts.first()?;
-            return match self.lookup_attributes(first) {
-                Some(entry) => entry.case,
+            return match self.glyphs_app_listed(first) {
+                Some(info) => Some(info.case),
                 None => unicode_case(first),
             };
         }
@@ -1733,68 +1845,183 @@ mod tests {
     }
 
     #[test]
-    fn glyphs_app_case() {
-        // as Glyphs 3.5 and 4.1.1 answer `case` for these glyphs
+    fn glyphs_app_info_is_glyph_info_for_name() {
+        // `Glyphs.glyphInfoForName_(name)` for every glyph of the FG-390
+        // oracle source, from inside Glyphs 4.1.1. 3.5 agrees on all of them
+        // but `u1DF01`, which its data doesn't know (Other, noCase).
         let data = GlyphData::default();
-        for (name, expected) in [
-            ("A", Some(Case::Upper)),
-            ("a", Some(Case::Lower)),
-            ("one.sups", Some(Case::Minor)),
-            ("one", None),
-            ("period", None),
-            // a suffix keeps the base glyph's case...
-            ("A.alt", Some(Case::Upper)),
-            ("period.t01", None),
-            // ...except one that names a case
-            ("a.sc", Some(Case::SmallCaps)),
-            ("a.sc.ss01", Some(Case::SmallCaps)),
-            ("one.osf", Some(Case::Lower)),
-            ("a.sups", Some(Case::Minor)),
-            ("schwa.subs", Some(Case::Minor)),
-            ("eight.dnom.ss11", Some(Case::Minor)),
-            // a ligature has its first component's case
-            ("idotless_dotbelowcomb", Some(Case::Lower)),
-            ("h_commaabovecomb.ss01", Some(Case::Lower)),
-            // and a name for a character the data lacks, the character's
-            ("u1DF01", Some(Case::Lower)),
+        for (name, category, subcategory, case) in [
+            (".notdef", Category::Separator, None, Case::NoCase),
+            (
+                "space",
+                Category::Separator,
+                Some(Subcategory::Space),
+                Case::NoCase,
+            ),
+            ("period", Category::Punctuation, None, Case::NoCase),
+            ("period.t01", Category::Punctuation, None, Case::NoCase),
+            ("exclam", Category::Punctuation, None, Case::Upper),
+            ("question", Category::Punctuation, None, Case::Upper),
+            ("question.ss12", Category::Punctuation, None, Case::Upper),
+            ("G", Category::Letter, None, Case::Upper),
+            ("G.ss07", Category::Letter, None, Case::Upper),
+            ("G.circled", Category::Symbol, None, Case::NoCase),
+            ("G.circled.ss07", Category::Symbol, None, Case::NoCase),
+            ("A.circled", Category::Symbol, None, Case::NoCase),
+            ("A.circled.ss07", Category::Symbol, None, Case::NoCase),
+            (
+                "eight",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::NoCase,
+            ),
+            (
+                "eight.dnom",
+                Category::Number,
+                Some(Subcategory::Fraction),
+                Case::Minor,
+            ),
+            (
+                "eight.dnom.ss11",
+                Category::Number,
+                Some(Subcategory::Fraction),
+                Case::Minor,
+            ),
+            (
+                "eight.numr.ss11",
+                Category::Number,
+                Some(Subcategory::Fraction),
+                Case::Minor,
+            ),
+            (
+                "zero",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::NoCase,
+            ),
+            (
+                "zero.dnom",
+                Category::Number,
+                Some(Subcategory::Fraction),
+                Case::Minor,
+            ),
+            (
+                "zero.dnom.zero",
+                Category::Number,
+                Some(Subcategory::Fraction),
+                Case::Minor,
+            ),
+            ("Aogonek", Category::Letter, None, Case::Upper),
+            ("Aogonek.loclNAV", Category::Letter, None, Case::Upper),
+            ("aogonek", Category::Letter, None, Case::Lower),
+            ("aogonek.loclNAV", Category::Letter, None, Case::Lower),
+            (
+                "florin",
+                Category::Symbol,
+                Some(Subcategory::Currency),
+                Case::NoCase,
+            ),
+            (
+                "florin.osf",
+                Category::Symbol,
+                Some(Subcategory::Currency),
+                Case::Lower,
+            ),
+            ("a", Category::Letter, None, Case::Lower),
+            ("a.sups", Category::Letter, None, Case::Minor),
+            ("a.subs", Category::Letter, None, Case::Minor),
+            ("a.sinf", Category::Letter, None, Case::Minor),
+            (
+                "a.numr",
+                Category::Letter,
+                Some(Subcategory::Fraction),
+                Case::Lower,
+            ),
+            (
+                "a.dnom",
+                Category::Letter,
+                Some(Subcategory::Fraction),
+                Case::Lower,
+            ),
+            (
+                "one",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::NoCase,
+            ),
+            (
+                "one.tosf",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::Lower,
+            ),
+            (
+                "one.tf",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::Upper,
+            ),
+            (
+                "one.lf",
+                Category::Number,
+                Some(Subcategory::DecimalDigit),
+                Case::Upper,
+            ),
+            ("A", Category::Letter, None, Case::Upper),
+            ("A.sc", Category::Letter, None, Case::SmallCaps),
+            ("A.c2sc", Category::Letter, None, Case::SmallCaps),
+            ("a.smcp", Category::Letter, None, Case::SmallCaps),
+            ("A.case", Category::Letter, None, Case::Upper),
+            ("idotless_dotbelowcomb", Category::Letter, None, Case::Lower),
+            ("h_commaabovecomb", Category::Letter, None, Case::Lower),
+            (
+                "T_h",
+                Category::Letter,
+                Some(Subcategory::Ligature),
+                Case::Upper,
+            ),
+            ("u1DF01", Category::Letter, None, Case::Lower),
+            ("uni1D77", Category::Letter, None, Case::Lower),
+            ("b", Category::Letter, None, Case::Lower),
+            ("c", Category::Letter, None, Case::Lower),
         ] {
-            assert_eq!(info(&data, name).case, expected, "{name}");
+            assert_eq!(
+                info(&data, name),
+                GlyphsAppInfo {
+                    category,
+                    subcategory,
+                    case
+                },
+                "{name}"
+            );
         }
         // by codepoint, for a name the data doesn't know
-        assert_eq!(
-            data.glyphs_app_info("Acyr", &[0x0410]).case,
-            Some(Case::Upper)
-        );
+        assert_eq!(data.glyphs_app_info("Acyr", &[0x0410]).case, Case::Upper);
+        // and nothing at all
+        assert_eq!(info(&data, "xyzzy"), GlyphsAppInfo::default());
     }
 
     #[test]
-    fn glyphs_app_base_is_before_the_first_dot() {
-        let data = GlyphData::default();
-        // listed
-        assert_eq!(
-            info(&data, "eight.dnom").subcategory,
-            Some(Subcategory::Fraction)
-        );
-        // not listed: Glyphs.app derives it from `eight`, glyphsLib from
-        // `eight.dnom`
-        assert_eq!(
-            info(&data, "eight.dnom.ss11").subcategory,
-            Some(Subcategory::DecimalDigit)
-        );
-        assert_eq!(
-            data.query("eight.dnom.ss11", None).unwrap().subcategory,
-            Some(Subcategory::Fraction)
-        );
-        assert_eq!(
-            info(&data, "period.t01"),
-            GlyphsAppInfo {
-                category: Some(Category::Punctuation),
-                subcategory: None,
-                case: None,
-            }
-        );
-        assert_eq!(info(&data, "xyzzy"), GlyphsAppInfo::default());
-        assert_eq!(info(&data, "_part.a"), GlyphsAppInfo::default());
+    fn glyphs_app_parent_strips_trailing_feature_tags() {
+        for (name, parent) in [
+            ("G.circled.ss07", Some("G.circled")),
+            ("eight.dnom.ss11", Some("eight")),
+            ("zero.dnom.zero", Some("zero")),
+            ("a.sc.ss01", Some("a.sc")),
+            ("A.loclTRK.cv02", Some("A")),
+            // a suffix that sets the case stops the stripping
+            ("ampersand.case.ss12", Some("ampersand.case")),
+            ("c.sups.ss07", Some("c.sups")),
+            ("periodcentered.loclCAT.case", None),
+            // one suffix: the glyph's own info
+            ("G.ss07", None),
+            ("a.sups", None),
+            // the last suffix isn't a feature tag
+            ("A.ss01.alt", None),
+            (".notdef", None),
+        ] {
+            assert_eq!(glyphs_app_parent(name), parent, "{name}");
+        }
     }
 
     #[test]
@@ -1804,13 +2031,13 @@ mod tests {
             <glyph name="foo" category="Letter" case="smallCaps" />
             <glyph name="bar" category="Letter" case="sideways" />"#,
         )]);
-        assert_eq!(info(&data, "a").case, Some(Case::Minor));
-        assert_eq!(info(&data, "foo").case, Some(Case::SmallCaps));
-        assert_eq!(info(&data, "foo.alt").case, Some(Case::SmallCaps));
+        assert_eq!(info(&data, "a").case, Case::Minor);
+        assert_eq!(info(&data, "foo").case, Case::SmallCaps);
+        assert_eq!(info(&data, "foo.alt").case, Case::SmallCaps);
         // an unknown value is dropped, as for the categories
-        assert_eq!(info(&data, "bar").case, None);
+        assert_eq!(info(&data, "bar").case, Case::NoCase);
         // and a glyph the overrides leave alone keeps the bundled case
-        assert_eq!(info(&data, "A").case, Some(Case::Upper));
+        assert_eq!(info(&data, "A").case, Case::Upper);
         assert_eq!(data.query("a", None).unwrap().case, Some(Case::Minor));
     }
 
