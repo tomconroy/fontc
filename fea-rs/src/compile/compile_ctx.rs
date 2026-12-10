@@ -2162,11 +2162,10 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
     ///
     /// See [`crate::compile::glyphsapp_syntax_ext::evaluate_predicate`]. We evaluate the
     /// predicate against the (export-filtered) glyph order fontc hands us, in
-    /// GID order, which matches glyphsLib's source-order, exported-glyphs-only
-    /// output. The glyph set may also contain synthesized glyphs (bracket
-    /// glyphs, a synthesized `.notdef`, decomposition derivatives) absent from
-    /// glyphsLib's predicate set -- a rare divergence checked against the
-    /// reference toolchain.
+    /// GID order, which is the order Glyphs.app lists a predicate's matches
+    /// in. The glyph set may also contain synthesized glyphs (bracket glyphs, a
+    /// synthesized `.notdef`, decomposition derivatives) that a Glyphs.app
+    /// predicate never sees -- a rare divergence.
     fn resolve_glyphs_predicate(
         &mut self,
         predicate: &typed::GlyphsAppPredicate,

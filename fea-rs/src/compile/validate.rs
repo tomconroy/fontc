@@ -1422,15 +1422,20 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                 _ => (),
             }
 
-            // `nil` is not a null literal in a Glyphs predicate: glyphsLib
-            // types it as the plain string "nil" (its `\w+` branch), so
-            // `unicode != nil` is true of every glyph, codepoint or not. That
-            // is what we compile, but it is almost never what was meant.
-            if matches!(value, Value::Bare(_)) && value.text() == "nil" {
-                self.warning(
+            // A bare `nil` or `null` is NSPredicate's null, as in Glyphs.app:
+            // `unicode != nil` selects the glyphs that have a codepoint.
+            // (glyphsLib reads `nil` as the string "nil", so to it that clause
+            // matches every glyph.) Only `==` and `!=` compare with null.
+            if crate::compile::glyphsapp_syntax_ext::is_null(&value)
+                && !matches!(clause.op(), Op::Eq(_) | Op::Ne(_))
+            {
+                self.error(
                     value.range(),
-                    "'nil' in a glyphs predicate is the string \"nil\", not a null: \
-                     glyphsLib compares it as text, so this clause matches every glyph",
+                    format!(
+                        "'{}' is a null in a glyphs predicate, which only '==' and '!=' \
+                         compare with: quote it to compare it as text",
+                        value.text()
+                    ),
                 );
             }
         }

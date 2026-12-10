@@ -16,7 +16,9 @@ feature ss02 { sub @or_and by B; } ss02;
 feature ss03 { sub @not_and by C; } ss03;
 feature ss04 { sub @not_group by D; } ss04;
 
-# Member order is observable in a class-to-class substitution.
-@digits = [two one zero];
+# Member order is observable in a class-to-class substitution: the expanded
+# class is in glyph order, as Glyphs.app exports it, so [zero.osf one.osf
+# two.osf] whatever the order of the clauses.
+@digits = [zero one two];
 @old_style = [ $[(name == "two.osf" or name == "one.osf") and not name == "three.osf" or name == "zero.osf"] ];
 feature onum { sub @digits by @old_style; } onum;

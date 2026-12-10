@@ -24,54 +24,47 @@
 //! directly. Like the rest of the compiler, evaluation trusts validation: an
 //! out-of-scope predicate that reaches it is a bug, and panics.
 //!
-//! # Boolean structure
+//! # Semantics
 //!
-//! The precedence is NSPredicate's, which is what Glyphs.app evaluates: `not`
-//! binds tighter than `and`, and `and` tighter than `or`, so
-//! `not a and b or c` is `((not a) and b) or c`. Parentheses group as usual,
-//! and a negation applies to the clause or group that follows it, so
-//! `not (a or b)` selects every glyph that matches neither. Negation can be
-//! repeated (`not not a` is `a`).
+//! The reference is Glyphs.app's own export (checked against Glyphs 3.5 and
+//! 4.1.1), which evaluates the predicate as an `NSPredicate` over the glyphs:
 //!
-//! glyphsLib, the reference for everything else here, has no parentheses and
-//! no precedence: it reads `a and b or c` from the right, as `a and (b or c)`.
-//! Where the two disagree we follow Glyphs.app, and validation warns about an
-//! unparenthesized predicate whose meaning differs between them.
+//! - **Precedence**: `not` binds tighter than `and`, and `and` tighter than
+//!   `or`, so `not a and b or c` is `((not a) and b) or c`. Parentheses group
+//!   as usual, a negation applies to the clause or group that follows it
+//!   (`not (a or b)` selects every glyph that matches neither), and negation
+//!   can be repeated (`not not a` is `a`).
+//! - **Member order** is glyph order, whatever the order or nesting of the
+//!   clauses: `name == "b" or name == "a"` is `[a b]`. It is observable in the
+//!   compiled tables, since a class-to-class substitution maps pairwise. An
+//!   empty result is an empty class.
+//! - **Values**: operator keywords are case-insensitive, attribute names and
+//!   value comparisons are case-sensitive, and both single and double quotes
+//!   are accepted. A bare `nil` or `null` (in any case) is the null, which
+//!   only `==` and `!=` compare with: `unicode != nil` selects the glyphs that
+//!   have a codepoint. A glyph with no value for an attribute (see
+//!   [`crate::compile::VariationInfo::glyph_predicate_attr`]) equals only the
+//!   null, and no string operator (`beginswith`, `like`, ...) matches it.
 //!
-//! # Member order
+//! glyphsLib's `TokenExpander` (`Lib/glyphsLib/builder/tokens.py`), which
+//! fontmake uses, differs from Glyphs.app in each of these, and we follow
+//! Glyphs.app:
 //!
-//! The order of the expanded class is observable in the compiled tables (a
-//! class-to-class substitution maps its members pairwise). It is built up the
-//! way glyphsLib builds a flat chain, extended to any expression:
+//! - it has no parentheses, and no precedence: it reads `a and b or c` from the
+//!   right, as `a and (b or c)`. Validation warns about an unparenthesized
+//!   predicate whose meaning differs between the two;
+//! - it lists an `or`'s matches operand by operand (`[b a]` above), and an
+//!   `and`'s in its first operand's order;
+//! - it reads `nil` as the string "nil", so `unicode != nil` matches every
+//!   glyph, and it compares a missing value as the string "None" in the
+//!   string operators.
 //!
-//! - a clause, and a negation, select in glyph order;
-//! - an `or` appends each operand's matches in turn, skipping those already
-//!   selected, so a glyph keeps the position of the first operand it matched:
-//!   `name == "b" or name == "a"` is `[b a]` even though `a` comes first in
-//!   glyph order;
-//! - an `and` keeps its first operand's order, filtered by the others.
-//!
-//! The result is de-duplicated, and an empty result is an empty class.
-//!
-//! # Values
-//!
-//! glyphsLib's rules carry over: operator keywords are case-insensitive,
-//! attribute names and value comparisons are case-sensitive, and both single
-//! and double quotes are accepted.
-//!
-//! Every attribute but `name` is answered by the source (see
-//! [`crate::compile::VariationInfo::glyph_predicate_attr`]) with the string the
-//! source *stored*, and is missing (`None`) when it stored nothing. glyphsLib
-//! compares a missing value as Python `None`: never equal to any string, but
-//! stringified to the literal `"None"` by the substring and pattern operators.
-//! That is a sharp edge of the reference implementation, and we reproduce it.
-//!
-//! A bare (unquoted) value is a string here, as it is in glyphsLib's final
-//! `\w+` branch -- but glyphsLib types a bare word that *starts with* `yes`,
-//! `true`, `no` or `false` as a boolean, and one that starts with a digit as an
-//! integer, either of which then compares unequal to every string (or raises).
-//! Rather than reproduce that, validation rejects those spellings and tells the
-//! author to quote them.
+//! A bare (unquoted) value is otherwise a string. glyphsLib types a bare word
+//! that *starts with* `yes`, `true`, `no` or `false` as a boolean, and one that
+//! starts with a digit as an integer, either of which then compares unequal to
+//! every string (or raises), and NSPredicate gives such words meanings of its
+//! own too; validation rejects those spellings and tells the author to quote
+//! them.
 
 use smol_str::SmolStr;
 
@@ -84,167 +77,145 @@ enum Expr {
     Clause(
         Option<GlyphPredicateAttr>,
         typed::GlyphsAppPredicateOp,
-        SmolStr,
+        Value,
     ),
     Not(Box<Expr>),
     And(Vec<Expr>),
     Or(Vec<Expr>),
 }
 
+/// The right-hand side of a clause.
+enum Value {
+    Text(SmolStr),
+    /// NSPredicate's null, spelled as a bare `nil` or `null` in any case
+    Null,
+}
+
 impl Expr {
     /// Hoist each clause's attribute, operator and value out of the per-glyph
-    /// loops; `value.text()` allocates, so compute it exactly once per clause.
+    /// loop; `value.text()` allocates, so compute it exactly once per clause.
     fn new(expr: &typed::GlyphsAppPredicateExpr) -> Self {
         use typed::GlyphsAppPredicateExpr as E;
         match expr {
             E::Clause(clause) => {
                 let attr = clause.attr();
-                // glyphsLib's object regex is case-sensitive: `name` is valid,
-                // `NAME` is not.
+                // attribute names are case-sensitive: `name` is valid, `NAME`
+                // is not.
                 let attr = (attr.text() != "name").then(|| {
                     GlyphPredicateAttr::from_token(attr.text())
                         .expect("unsupported attributes are rejected by validation")
                 });
-                Expr::Clause(attr, clause.op(), clause.value().text().into())
+                let value = clause.value();
+                let value = if is_null(&value) {
+                    Value::Null
+                } else {
+                    Value::Text(value.text().into())
+                };
+                Expr::Clause(attr, clause.op(), value)
             }
             E::Not(inner) => Expr::Not(Box::new(Self::new(inner))),
             E::And(operands) => Expr::And(operands.iter().map(Self::new).collect()),
             E::Or(operands) => Expr::Or(operands.iter().map(Self::new).collect()),
         }
     }
-}
 
-/// Evaluate a validated predicate against a glyph set.
-///
-/// `glyphs` yields `(id, name)` pairs and MUST be in glyph (GID) order. The
-/// result is de-duplicated, and ordered as the module documentation describes.
-///
-/// `attr_value` answers one glyph's value for an attribute other than `name`,
-/// returning `None` when the source did not set it. Validation has already
-/// rejected every non-`name` attribute when the source cannot answer at all, so
-/// a `None` here always means "the source left it unset", never "nobody asked
-/// the source".
-///
-/// Validation (`compile::validate`) has already rejected anything outside the
-/// supported subset, so evaluation trusts its input like the rest of the
-/// compiler; a predicate that violates that invariant is a bug and panics.
-///
-/// glyphsLib emits predicate matches in *source* glyph order. We only have
-/// the GID-ordered glyph map, which equals source order in the common case
-/// but not for a source with a custom `glyphOrder` parameter that reorders
-/// glyphs relative to the source; in that case a class whose member order is
-/// observable (e.g. a parallel class-to-class substitution) could diverge.
-/// Resolving this would require threading source order through to fea-rs.
-pub(crate) fn evaluate_predicate<'a, T>(
-    node: &typed::GlyphsAppPredicate,
-    glyphs: impl IntoIterator<Item = (T, &'a str)>,
-    mut attr_value: impl FnMut(&str, GlyphPredicateAttr) -> Option<SmolStr>,
-) -> Vec<T>
-where
-    T: Copy,
-{
-    let expr = Expr::new(&node.expr());
-    let glyphs: Vec<(T, &str)> = glyphs.into_iter().collect();
-    let names: Vec<&str> = glyphs.iter().map(|(_, name)| *name).collect();
-    evaluate(&expr, &names, &mut attr_value)
-        .into_iter()
-        .map(|i| glyphs[i].0)
-        .collect()
-}
-
-/// The glyphs `expr` selects, as indices into `names` (which is in glyph
-/// order), de-duplicated and in class member order.
-fn evaluate(
-    expr: &Expr,
-    names: &[&str],
-    attr_value: &mut impl FnMut(&str, GlyphPredicateAttr) -> Option<SmolStr>,
-) -> Vec<usize> {
-    // which of `names` a result holds
-    let members = |selected: &[usize]| {
-        let mut members = vec![false; names.len()];
-        selected.iter().for_each(|i| members[*i] = true);
-        members
-    };
-    match expr {
-        Expr::Clause(attr, op, value) => (0..names.len())
-            .filter(|i| {
-                let name = names[*i];
+    /// Whether the glyph `name` satisfies this expression.
+    fn matches(
+        &self,
+        name: &str,
+        attr_value: &mut impl FnMut(&str, GlyphPredicateAttr) -> Option<SmolStr>,
+    ) -> bool {
+        match self {
+            Expr::Clause(attr, op, value) => {
                 let got = match attr {
                     None => Some(SmolStr::new(name)),
                     Some(attr) => attr_value(name, *attr),
                 };
                 op_matches(op, got.as_deref(), value)
-            })
-            .collect(),
-        Expr::Not(inner) => {
-            let excluded = members(&evaluate(inner, names, attr_value));
-            (0..names.len()).filter(|i| !excluded[*i]).collect()
-        }
-        // glyphsLib keeps the first operand's order and filters it by the rest
-        // (`[g for g in glyphs if g in otherset]`)
-        Expr::And(operands) => {
-            let (first, rest) = operands.split_first().expect("an 'and' has operands");
-            let mut selected = evaluate(first, names, attr_value);
-            for operand in rest {
-                let also = members(&evaluate(operand, names, attr_value));
-                selected.retain(|i| also[*i]);
             }
-            selected
-        }
-        // glyphsLib appends each operand's matches in turn, so a glyph that
-        // matches an earlier operand keeps its earlier position. A single
-        // glyph-order pass would re-interleave them; this does not.
-        Expr::Or(operands) => {
-            let mut seen = vec![false; names.len()];
-            let mut selected = Vec::new();
-            for operand in operands {
-                for i in evaluate(operand, names, attr_value) {
-                    if !std::mem::replace(&mut seen[i], true) {
-                        selected.push(i);
-                    }
-                }
-            }
-            selected
+            Expr::Not(inner) => !inner.matches(name, attr_value),
+            Expr::And(operands) => operands.iter().all(|e| e.matches(name, attr_value)),
+            Expr::Or(operands) => operands.iter().any(|e| e.matches(name, attr_value)),
         }
     }
 }
 
+/// Whether a clause's value is NSPredicate's null: a bare `nil` or `null`, in
+/// any case. Quoted, either is a plain string.
+pub(crate) fn is_null(value: &typed::GlyphsAppPredicateValue) -> bool {
+    matches!(value, typed::GlyphsAppPredicateValue::Bare(token)
+        if token.text().eq_ignore_ascii_case("nil") || token.text().eq_ignore_ascii_case("null"))
+}
+
+/// Evaluate a validated predicate against a glyph set.
+///
+/// `glyphs` yields `(id, name)` pairs and MUST be in glyph (GID) order: the
+/// matches are returned in that order, which is the order Glyphs.app gives the
+/// expanded class.
+///
+/// `attr_value` answers one glyph's value for an attribute other than `name`,
+/// stored in the source or derived from glyph data as Glyphs.app derives it,
+/// and `None` when the glyph has none. Validation has already rejected every
+/// non-`name` attribute when the source cannot answer at all, so a `None` here
+/// always means "this glyph has no value", never "nobody asked the source".
+///
+/// Validation (`compile::validate`) has already rejected anything outside the
+/// supported subset, so evaluation trusts its input like the rest of the
+/// compiler; a predicate that violates that invariant is a bug and panics.
+pub(crate) fn evaluate_predicate<'a, T>(
+    node: &typed::GlyphsAppPredicate,
+    glyphs: impl IntoIterator<Item = (T, &'a str)>,
+    mut attr_value: impl FnMut(&str, GlyphPredicateAttr) -> Option<SmolStr>,
+) -> Vec<T> {
+    let expr = Expr::new(&node.expr());
+    glyphs
+        .into_iter()
+        .filter(|(_, name)| expr.matches(name, &mut attr_value))
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// Whether one glyph satisfies `<attribute> <op> <value>`.
 ///
-/// `got` is the glyph's value for the clause's attribute, `None` when the
-/// source did not set it. glyphsLib holds that as Python `None` and compares it
-/// without special-casing, which is what the two arms below reproduce: the
-/// operators that reach for `str(got)` see the literal `"None"`, and `==`/`!=`
-/// see a value that is equal to no string at all
-/// (`tokens.py`, `apply_comparators`).
-fn op_matches(op: &typed::GlyphsAppPredicateOp, got: Option<&str>, value: &str) -> bool {
+/// `got` is the glyph's value for the clause's attribute, `None` when it has
+/// none. As in NSPredicate, a missing value equals only null, so it is unequal
+/// to every string, and no string operator (`beginswith`, `like`, ...) matches
+/// it.
+fn op_matches(op: &typed::GlyphsAppPredicateOp, got: Option<&str>, value: &Value) -> bool {
     use typed::GlyphsAppPredicateOp as Op;
-    // `str(None)` in the operators that stringify
-    let text = got.unwrap_or("None");
-    match op {
-        Op::BeginsWith(_) => text.starts_with(value),
-        Op::EndsWith(_) => text.ends_with(value),
-        Op::Contains(_) => text.contains(value),
-        // glyphsLib's `like` is `fnmatch.fnmatchcase`, i.e. a case-sensitive
-        // shell-style pattern anchored at both ends (`tokens.py`, `_like`).
-        Op::Like(_) => fnmatch(text, value),
-        Op::Eq(_) => got == Some(value),
-        Op::Ne(_) => got != Some(value),
-        // glyphsLib compares with Python's `<`/`<=`/`>`/`>=`, i.e.
-        // lexicographic string ordering. Rust's `str` ordering is UTF-8 byte
-        // order, which equals Unicode code point order, matching Python for
-        // every valid string. Python raises a TypeError comparing `None` this
-        // way, so validation only allows these on `name`, which every glyph
-        // has.
-        Op::Lt(_) | Op::Le(_) | Op::Gt(_) | Op::Ge(_) => {
-            let got = got.expect("ordering on an optional attribute is rejected by validation");
-            match op {
-                Op::Lt(_) => got < value,
-                Op::Le(_) => got <= value,
-                Op::Gt(_) => got > value,
-                _ => got >= value,
-            }
+    let value = match value {
+        // validation allows null only with `==` and `!=`
+        Value::Null => {
+            return match op {
+                Op::Eq(_) => got.is_none(),
+                Op::Ne(_) => got.is_some(),
+                _ => unreachable!("null with '{}' is rejected by validation", op.text()),
+            };
         }
+        Value::Text(value) => value.as_str(),
+    };
+    match op {
+        Op::Eq(_) => return got == Some(value),
+        Op::Ne(_) => return got != Some(value),
+        _ => (),
+    }
+    let Some(got) = got else {
+        return false;
+    };
+    match op {
+        Op::BeginsWith(_) => got.starts_with(value),
+        Op::EndsWith(_) => got.ends_with(value),
+        Op::Contains(_) => got.contains(value),
+        // a case-sensitive shell-style pattern anchored at both ends
+        Op::Like(_) => fnmatch(got, value),
+        // lexicographic string ordering. Rust's `str` ordering is UTF-8 byte
+        // order, which equals Unicode code point order. Validation allows these
+        // only on `name`, which every glyph has.
+        Op::Lt(_) => got < value,
+        Op::Le(_) => got <= value,
+        Op::Gt(_) => got > value,
+        Op::Ge(_) => got >= value,
+        Op::Eq(_) | Op::Ne(_) => unreachable!("handled above"),
         Op::Matches(_) => unreachable!("'matches' is rejected by validation"),
     }
 }
@@ -411,18 +382,17 @@ mod tests {
     }
 
     #[test]
-    fn or_preserves_clause_order_not_glyph_order() {
-        // A clause-2 match precedes a clause-1 match in glyph order. glyphsLib
-        // emits clause-1 matches first, THEN clause-2's new matches -- NOT pure
-        // glyph order. Glyph order here is [medi(0), init(1)].
+    fn or_selects_in_glyph_order() {
+        // Glyphs.app expands a predicate in glyph order whatever the clause
+        // order (glyphsLib appends clause 1's matches, then clause 2's).
+        // Glyph order here is [medi(0), init(1)].
         let glyphs = [(0u16, "x.medi"), (1u16, "x.init")];
-        // clause 1 = init, clause 2 = medi -> expect [init, medi], not [medi, init]
         assert_eq!(
             eval(
                 "name endswith \".init\" or name endswith \".medi\"",
                 &glyphs
             ),
-            vec![1, 0]
+            vec![0, 1]
         );
     }
 
@@ -502,8 +472,7 @@ mod tests {
 
     #[test]
     fn borel_predicate() {
-        // Borel's: every lowercase letter with a codepoint. `unicode != nil`
-        // is glyphsLib's own no-op (see `nil_is_a_string_so_matches_all`).
+        // Borel's: every lowercase letter with a codepoint
         let mut attrs = letters();
         attrs.push(("a", GlyphPredicateAttr::Unicode, "0061"));
         attrs.push(("A", GlyphPredicateAttr::Unicode, "0041"));
@@ -533,29 +502,40 @@ mod tests {
     }
 
     #[test]
-    fn unset_attribute_stringifies_to_none() {
-        // the sharp edge we inherit from glyphsLib: the operators that reach
-        // for `str(got)` see the literal "None". Only `space` (which sets no
-        // category) matches; `one` is a "Number".
-        assert_eq!(
-            eval_with_attrs("category beginswith \"No\"", &attr_sample(), &letters()),
-            vec![3]
+    fn unset_attribute_matches_no_string_operator() {
+        // NSPredicate: a nil value begins with, ends with, contains and is
+        // like nothing. (glyphsLib stringifies it to "None" first, so `space`
+        // would match both of these there.)
+        assert!(
+            eval_with_attrs("category beginswith \"No\"", &attr_sample(), &letters()).is_empty()
         );
         assert_eq!(
-            eval_with_attrs("category like \"N*e\"", &attr_sample(), &letters()),
-            vec![3]
+            eval_with_attrs("category like \"*\"", &attr_sample(), &letters()),
+            vec![0, 1, 2]
         );
     }
 
     #[test]
-    fn nil_is_a_string_so_matches_all() {
-        // glyphsLib types a bare `nil` as the string "nil" (its `\w+` branch),
-        // so `unicode != nil` is true even for a glyph with no codepoint
+    fn nil_is_null() {
+        // a bare `nil` (or `null`, in any case) is NSPredicate's null, as in
+        // Glyphs.app; glyphsLib reads it as the string "nil"
         let attrs = vec![("a", GlyphPredicateAttr::Unicode, "0061")];
         assert_eq!(
             eval_with_attrs("unicode != nil", &attr_sample(), &attrs),
-            vec![0, 1, 2, 3]
+            vec![0]
         );
+        assert_eq!(
+            eval_with_attrs("unicode == nil", &attr_sample(), &attrs),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            eval_with_attrs("unicode == NULL", &attr_sample(), &attrs),
+            vec![1, 2, 3]
+        );
+        // quoted, it is a string
+        assert!(eval_with_attrs("unicode == \"nil\"", &attr_sample(), &attrs).is_empty());
+        // and every glyph has a name
+        assert!(eval("name == nil", &sample()).is_empty());
     }
 
     #[test]
@@ -738,40 +718,18 @@ mod tests {
     }
 
     #[test]
-    fn nested_or_appends_operands_in_turn() {
-        // glyph order is [a, b, c, d]; each `or` operand's matches follow the
-        // previous operand's, as in a flat `or`
+    fn nested_expressions_select_in_glyph_order() {
+        // glyph order is [a, b, c, d]; Glyphs.app's exports keep it however
+        // the operands are ordered or nested
         let glyphs = letters_abc();
-        assert_eq!(
-            names(
-                "name == \"d\" or (name == \"c\" or name == \"a\") and name != \"b\"",
-                &glyphs
-            ),
-            vec!["d", "c", "a"]
-        );
-        assert_eq!(
-            names("(name == \"c\" or name == \"a\") or name == \"b\"", &glyphs),
-            vec!["c", "a", "b"]
-        );
-    }
-
-    #[test]
-    fn and_keeps_its_first_operands_order() {
-        let glyphs = letters_abc();
-        assert_eq!(
-            names(
-                "(name == \"c\" or name == \"a\") and name != \"b\"",
-                &glyphs
-            ),
-            vec!["c", "a"]
-        );
-        assert_eq!(
-            names(
-                "name != \"b\" and (name == \"c\" or name == \"a\")",
-                &glyphs
-            ),
-            vec!["a", "c"]
-        );
+        for inner in [
+            "name == \"d\" or (name == \"c\" or name == \"a\") and name != \"b\"",
+            "(name == \"c\" or name == \"a\") or name == \"d\"",
+            "(name == \"d\" or name == \"c\" or name == \"a\") and name != \"b\"",
+            "name != \"b\" and (name == \"d\" or name == \"c\" or name == \"a\")",
+        ] {
+            assert_eq!(names(inner, &glyphs), vec!["a", "c", "d"], "{inner}");
+        }
     }
 
     #[test]

@@ -154,10 +154,10 @@ fn glyph_class_list_member(parser: &mut Parser, recovery: TokenSet) -> bool {
 //  - Parentheses, a negation of a parenthesized group, repeated negation and
 //    an unspaced `!name` are accepted, as Glyphs.app (NSPredicate) accepts
 //    them; glyphsLib rejects all four.
-//  - `and` binds tighter than `or`, as in Glyphs.app. glyphsLib has no
-//    precedence and groups from the right, so it reads `a and b or c` as
-//    `a and (b or c)`. This is the one place where both toolchains accept a
-//    predicate and select different glyphs; validation warns about it.
+//  - `and` binds tighter than `or`, as in Glyphs.app; glyphsLib groups from
+//    the right. That, member order and `nil` are where a predicate both
+//    toolchains accept evaluates differently; the module documentation of
+//    `compile::glyphsapp_syntax_ext::predicate` lists them.
 //  - Trailing tokens after a complete clause are a parse error; glyphsLib
 //    silently drops whatever its capture leaves unconsumed. fontc reports the
 //    problem rather than quietly selecting a different set.
@@ -167,11 +167,10 @@ fn glyph_class_list_member(parser: &mut Parser, recovery: TokenSet) -> bool {
 //    selects `a` -- and a value the FEA lexer split into several tokens
 //    (`09`, `123abc`) is not a value.
 //
-// Apart from the precedence of a mixed `and`/`or`, none of these lets a
-// predicate that both toolchains accept select different glyphs: where
-// glyphsLib silently evaluates something other than what was written (dropped
-// trailing input, boolean/integer typing of bare words), fontc reports an
-// error instead. They are documented, not fixed.
+// None of the other entries lets a predicate that both toolchains accept
+// select different glyphs: where glyphsLib silently evaluates something other
+// than what was written (dropped trailing input, boolean/integer typing of
+// bare words), fontc reports an error instead. They are documented, not fixed.
 pub(crate) fn eat_glyphs_predicate(parser: &mut Parser, recovery: TokenSet) -> bool {
     let recovery = recovery.add(Kind::RSquare);
     parser.in_node(AstKind::GlyphsPredicateNode, |parser| {
