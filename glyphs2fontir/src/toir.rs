@@ -689,64 +689,92 @@ const LISTED_GLYPHS: usize = 10;
 /// Asks of the font as it is built: after an instance's custom parameters
 /// (a removed glyph doesn't count) and its alternate layers. Not when the
 /// source is read, so that its instances can still be listed.
-pub(crate) fn refuse_stroked_paths(font: &Font) -> Result<(), Error> {
-    let draws_stroke = |glyph: &Glyph| {
+pub(crate) fn refuse_stroked_paths(
+    font: &Font,
+    color_glyphs: &IndexMap<SmolStr, Vec<SmolStr>>,
+) -> Result<(), Error> {
+    // what a glyph draws: its own layers, and the glyphs its color layers
+    // were split into, which the source doesn't have and so are never named
+    fn draws(glyph: &Glyph) -> Vec<&Shape> {
         glyph
             .layers
             .iter()
             .chain(glyph.bracket_layers.iter())
             .flat_map(|layer| layer.shapes.iter())
-            .any(|shape| matches!(shape, Shape::Path(path) if path.attributes.stroked))
-    };
-    let mut stroked: HashMap<&str, bool> = HashMap::new();
-    fn uses_stroke<'a>(
-        font: &'a Font,
-        name: &'a str,
-        draws_stroke: &dyn Fn(&Glyph) -> bool,
-        stroked: &mut HashMap<&'a str, bool>,
-        visiting: &mut HashSet<&'a str>,
-    ) -> bool {
-        if let Some(known) = stroked.get(name) {
-            return *known;
-        }
-        let Some(glyph) = font.glyphs.get(name) else {
-            return false;
-        };
-        // a component cycle is an error elsewhere; here it adds nothing
-        if !visiting.insert(name) {
-            return false;
-        }
-        let answer = draws_stroke(glyph)
-            || glyph
-                .layers
-                .iter()
-                .chain(glyph.bracket_layers.iter())
-                .flat_map(|layer| layer.shapes.iter())
-                .any(|shape| match shape {
-                    Shape::Component(component) => {
-                        uses_stroke(font, &component.name, draws_stroke, stroked, visiting)
-                    }
-                    Shape::Path(_) => false,
-                });
-        visiting.remove(name);
-        stroked.insert(name, answer);
-        answer
+            .collect()
     }
-    let mut offenders = Vec::new();
+    fn split_into<'a>(
+        color_glyphs: &'a IndexMap<SmolStr, Vec<SmolStr>>,
+        name: &str,
+    ) -> &'a [SmolStr] {
+        color_glyphs
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+    let split_off: HashSet<&str> = color_glyphs
+        .values()
+        .flatten()
+        .map(SmolStr::as_str)
+        .collect();
+
+    let mut stroked: HashMap<&str, bool> = HashMap::new();
     let mut visiting = HashSet::new();
+    let mut uses_stroke = |name: &str| -> bool {
+        // depth-first, iteratively: (glyph, whether its parts have been pushed)
+        let mut stack: Vec<(&str, bool)> = vec![(name, false)];
+        while let Some((name, expanded)) = stack.pop() {
+            let Some((name, glyph)) = font.glyphs.get_key_value(name) else {
+                continue;
+            };
+            let name = name.as_str();
+            if stroked.contains_key(name) {
+                continue;
+            }
+            let shapes = draws(glyph);
+            let parts = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Component(component) => Some(component.name.as_str()),
+                    Shape::Path(_) => None,
+                })
+                .chain(split_into(color_glyphs, name).iter().map(SmolStr::as_str));
+            if !expanded {
+                // a component cycle is an error elsewhere; here it adds nothing
+                if !visiting.insert(name) {
+                    continue;
+                }
+                stack.push((name, true));
+                stack.extend(parts.map(|part| (part, false)));
+                continue;
+            }
+            let own = shapes
+                .iter()
+                .any(|shape| matches!(shape, Shape::Path(path) if path.attributes.stroked));
+            let answer = own
+                || parts
+                    .into_iter()
+                    .any(|part| stroked.get(part) == Some(&true));
+            visiting.remove(name);
+            stroked.insert(name, answer);
+        }
+        stroked.get(name) == Some(&true)
+    };
+
+    let in_order: HashSet<&str> = font.glyph_order.iter().map(SmolStr::as_str).collect();
+    let mut offenders = Vec::new();
+    let mut listed = HashSet::new();
     for name in font.glyph_order.iter().chain(
         font.glyphs
             .keys()
-            .filter(|name| !font.glyph_order.contains(name)),
+            .filter(|name| !in_order.contains(name.as_str())),
     ) {
+        let name = name.as_str();
         let Some(glyph) = font.glyphs.get(name) else {
             continue;
         };
-        if glyph.export
-            && !offenders.contains(&name.as_str())
-            && uses_stroke(font, name, &draws_stroke, &mut stroked, &mut visiting)
-        {
-            offenders.push(name.as_str());
+        if glyph.export && !split_off.contains(name) && listed.insert(name) && uses_stroke(name) {
+            offenders.push(name);
         }
     }
     if offenders.is_empty() {
@@ -2344,7 +2372,9 @@ unitsPerEm = 1000;
 
     #[test]
     fn a_long_list_is_cut_short() {
-        let error = refuse_stroked_paths(&font(12, "")).unwrap_err().to_string();
+        let error = refuse_stroked_paths(&font(12, ""), &Default::default())
+            .unwrap_err()
+            .to_string();
         assert_eq!(
             error,
             "13 glyphs are drawn with path strokes, which fontc can't expand yet: stroked0, \
@@ -2357,7 +2387,9 @@ unitsPerEm = 1000;
     fn one_glyph_is_one_glyph() {
         let mut font = font(1, "");
         font.glyphs.get_mut("composite").unwrap().export = false;
-        let error = refuse_stroked_paths(&font).unwrap_err().to_string();
+        let error = refuse_stroked_paths(&font, &Default::default())
+            .unwrap_err()
+            .to_string();
         assert_eq!(
             error,
             "1 glyph is drawn with path strokes, which fontc can't expand yet: stroked0"
@@ -2370,9 +2402,9 @@ unitsPerEm = 1000;
             1,
             r#"{ name = "Remove Glyphs"; value = ("stroked0", "composite"); }"#,
         );
-        assert!(refuse_stroked_paths(&font).is_err());
+        assert!(refuse_stroked_paths(&font, &Default::default()).is_err());
         font.apply_instance_parameters(0);
-        assert!(refuse_stroked_paths(&font).is_ok());
+        assert!(refuse_stroked_paths(&font, &Default::default()).is_ok());
     }
 
     #[test]
@@ -2380,7 +2412,28 @@ unitsPerEm = 1000;
         // the stroked glyph doesn't export, but the composite using it does
         let mut font = font(1, "");
         font.glyphs.get_mut("stroked0").unwrap().export = false;
-        let error = refuse_stroked_paths(&font).unwrap_err().to_string();
+        let error = refuse_stroked_paths(&font, &Default::default())
+            .unwrap_err()
+            .to_string();
         assert!(error.ends_with("expand yet: composite"), "{error}");
+    }
+
+    #[test]
+    fn a_color_layer_is_its_glyphs_not_a_glyph_of_its_own() {
+        // as split_color_glyphs leaves a glyph whose color layer strokes:
+        // `composite` draws nothing itself, and `stroked0` stands in for the
+        // glyph its color layer became
+        let mut font = font(1, "");
+        let color_glyphs = IndexMap::from([("composite".into(), vec!["stroked0".into()])]);
+        font.glyphs.get_mut("composite").unwrap().layers[0]
+            .shapes
+            .clear();
+        let error = refuse_stroked_paths(&font, &color_glyphs)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "1 glyph is drawn with path strokes, which fontc can't expand yet: composite"
+        );
     }
 }

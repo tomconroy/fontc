@@ -883,7 +883,7 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
         let font_info = self.0.font_info.as_ref();
         let font = &font_info.font;
         // the first work to run, so the build fails before anything is made
-        refuse_stroked_paths(font)?;
+        refuse_stroked_paths(font, &font_info.color_glyphs)?;
         debug!(
             "Static metadata for {}",
             font.get_default_name("familyNames")
