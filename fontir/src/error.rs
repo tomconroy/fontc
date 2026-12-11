@@ -87,6 +87,17 @@ pub enum Error {
     /// The instance requested with `--instance` can't be built from the source
     #[error("Cannot build instance \"{name}\": {reason}")]
     InvalidInstance { name: String, reason: String },
+    /// The `--variable-font` the caller asked for isn't one the source defines
+    #[error("The source defines no variable font \"{name}\"; it defines {available}")]
+    UnknownVariableFont { name: String, available: String },
+    /// The source defines several variable fonts and none was chosen
+    #[error(
+        "The source defines {count} variable fonts; choose one with --variable-font: {available}"
+    )]
+    SeveralVariableFonts { count: usize, available: String },
+    /// A `<variable-font>` that names no region of the designspace
+    #[error("Variable font \"{name}\" is invalid: {reason}")]
+    InvalidVariableFont { name: String, reason: String },
     /// Exported glyphs are drawn with path strokes, which fontc can't expand.
     ///
     /// Building them anyway would put the line a stroke follows, with no

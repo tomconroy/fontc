@@ -25,11 +25,11 @@ use fontir::{
         FeaturesSource, FilterScope, GlobalMetric, GlobalMetricsBuilder, GlyphOrder,
         InstanceOverrides, KernGroup, KernSide, KerningInstance, KerningLocations, MasterFeaSource,
         MetaTableValues, NameBuilder, NameKey, NamedInstance, Panose, PostscriptNames,
-        PostscriptSettings, PreliminaryGdefCategories, Rule, StaticMetadata, Substitution,
-        VariableFeature, reject_duplicate_writers, validate_feature_writer,
+        PostscriptSettings, PreliminaryGdefCategories, Rule, StatAxis, StaticMetadata,
+        Substitution, VariableFeature, reject_duplicate_writers, validate_feature_writer,
     },
     orchestration::{Context, Flags, IrWork, WorkId},
-    source::Source,
+    source::{Source, find_instance},
 };
 use glyphs_reader::NameTableEntry;
 use log::{Level, debug, log_enabled, trace, warn};
@@ -54,6 +54,8 @@ use crate::color::{
 use crate::instance::{
     SelectedInstance, apply_instance_info, instance_names, layer_font_info, select_instance,
 };
+use crate::subspace;
+pub use crate::subspace::VariableFont;
 use crate::toir::{
     master_locations, to_design_location, to_instance_design_location, to_ir_axes, to_ir_glyph,
     within_axis_ranges,
@@ -83,6 +85,125 @@ pub struct DesignSpaceIrSource {
     instance_names: Arc<Vec<String>>,
     /// Their style names, in the same order
     instance_style_names: Arc<Vec<String>>,
+    /// The STAT axes of a variable font cut from a larger designspace: every
+    /// axis of the whole designspace, with the labels the font can reach
+    stat_axes: Option<Arc<Vec<StatAxis>>>,
+}
+
+/// Which part of a designspace to build.
+///
+/// A designspace can define several variable fonts (`<variable-fonts>`, or
+/// one per combination of discrete axis values), and fontc builds one at a
+/// time; see the `subspace` module. A source that defines only one needs no
+/// selection.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Selection<'a> {
+    /// The static instance to build, see [`DesignSpaceIrSource::new`]. It is
+    /// built from the part of the designspace at its discrete location.
+    pub instance: Option<&'a str>,
+    /// The variable font to build, by name, see [`variable_fonts`]
+    pub variable_font: Option<&'a str>,
+    /// Read the interpolable part of the designspace that this instance (by
+    /// name, or style name), or this user location (`wght=500,ital=1`), is
+    /// in: the whole designspace when it has no discrete axis. This is the
+    /// source an instance between masters is interpolated from.
+    pub around_instance: Option<&'a str>,
+}
+
+/// The variable fonts the designspace (or UFO) at `path` defines, in order;
+/// see [`Selection::variable_font`].
+pub fn variable_fonts(designspace_or_ufo: &Path) -> Result<Vec<VariableFont>, Error> {
+    let (_, designspace) = load_designspace(designspace_or_ufo)
+        .map_err(|kind| Error::BadSource(BadSource::new(designspace_or_ufo, kind)))?;
+    subspace::variable_fonts(&designspace, designspace_or_ufo)
+}
+
+/// The names of the instances of the designspace (or UFO) at `path`, as
+/// [`Selection::instance`] selects them, without reading any UFO.
+pub fn designspace_instance_names(designspace_or_ufo: &Path) -> Result<Vec<String>, Error> {
+    let (_, designspace) = load_designspace(designspace_or_ufo)
+        .map_err(|kind| Error::BadSource(BadSource::new(designspace_or_ufo, kind)))?;
+    Ok(instance_names(&designspace))
+}
+
+/// The part of a designspace a selection builds.
+struct Part {
+    region: subspace::Region,
+    /// The variable font's lib, which the cut-down designspace takes on
+    lib: Dictionary,
+    /// The STAT axes of a variable font cut from the designspace
+    stat_axes: Option<Vec<StatAxis>>,
+}
+
+impl Part {
+    /// The interpolable part of the designspace around a location, which a
+    /// static instance is built from
+    fn around(designspace: &DesignSpaceDocument, user_location: &[f64]) -> Self {
+        Part {
+            region: subspace::around(designspace, user_location),
+            lib: Dictionary::new(),
+            stat_axes: None,
+        }
+    }
+}
+
+/// The part of the designspace a selection builds; `None` for the whole
+/// designspace.
+fn selected_part(
+    designspace: &DesignSpaceDocument,
+    path: &Path,
+    names: &[String],
+    style_names: &[String],
+    selection: Selection<'_>,
+) -> Result<Option<Part>, Error> {
+    let discrete = subspace::has_discrete_axes(designspace);
+    if let Some(requested) = selection.instance {
+        if !discrete {
+            return Ok(None);
+        }
+        let index = find_instance(requested, names)?;
+        let location = subspace::instance_location(designspace, index)?;
+        return Ok(Some(Part::around(designspace, &location)));
+    }
+    if let Some(requested) = selection.around_instance {
+        if !discrete {
+            return Ok(None);
+        }
+        let location = subspace::requested_location(designspace, names, style_names, requested)?;
+        return Ok(Some(Part::around(designspace, &location)));
+    }
+    let fonts = subspace::variable_fonts(designspace, path)?;
+    let listed = || {
+        fonts
+            .iter()
+            .map(|font| format!("\"{}\"", font.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let font = match (selection.variable_font, fonts.as_slice()) {
+        (Some(name), _) => fonts.iter().find(|font| font.name == name).ok_or_else(|| {
+            Error::UnknownVariableFont {
+                name: name.to_string(),
+                available: listed(),
+            }
+        })?,
+        (None, [font]) => font,
+        (None, _) => {
+            return Err(Error::SeveralVariableFonts {
+                count: fonts.len(),
+                available: listed(),
+            });
+        }
+    };
+    // A font of the whole designspace is the designspace as it is
+    if subspace::is_whole(designspace, &font.region) {
+        return Ok(None);
+    }
+    Ok(Some(Part {
+        region: font.region.clone(),
+        lib: font.lib.clone(),
+        stat_axes: Some(subspace::stat_axes(designspace, &font.region)?),
+    }))
 }
 
 /// The UFOs of the designspace, keyed by `source.filename`
@@ -268,16 +389,47 @@ impl DesignSpaceIrSource {
     /// source's outlines, metrics and kerning, and the default source's glyph
     /// set, features and groups, with its own metadata, like `fontmake -i`;
     /// see the `instance` module.
+    ///
+    /// A designspace that defines several variable fonts (with discrete axes,
+    /// or a `<variable-fonts>` element) needs [`Self::with_selection`] to say
+    /// which to build.
     pub fn new(designspace_or_ufo_file: &Path, requested: Option<&str>) -> Result<Self, Error> {
+        Self::with_selection(
+            designspace_or_ufo_file,
+            Selection {
+                instance: requested,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Load the part of a .designspace (or a .ufo, .ufoz or .ufo.json) that a
+    /// selection builds; see [`Selection`] and the `subspace` module.
+    pub fn with_selection(
+        designspace_or_ufo_file: &Path,
+        selection: Selection<'_>,
+    ) -> Result<Self, Error> {
+        let requested = selection.instance;
         let (designspace_dir, mut designspace) = load_designspace(designspace_or_ufo_file)
             .map_err(|kind| Error::BadSource(BadSource::new(designspace_or_ufo_file, kind)))?;
 
         let instance_names = instance_names(&designspace);
-        let instance_style_names = designspace
+        let instance_style_names: Vec<String> = designspace
             .instances
             .iter()
             .map(|instance| instance.stylename.clone().unwrap_or_default())
             .collect();
+        let mut stat_axes = None;
+        if let Some(part) = selected_part(
+            &designspace,
+            designspace_or_ufo_file,
+            &instance_names,
+            &instance_style_names,
+            selection,
+        )? {
+            designspace = subspace::cut(&designspace, &part.region, &part.lib, &instance_names)?;
+            stat_axes = part.stat_axes.map(Arc::new);
+        }
         let instance = requested
             .map(|name| select_instance(&mut designspace, name))
             .transpose()?;
@@ -455,6 +607,7 @@ impl DesignSpaceIrSource {
             default_ufo_layer,
             instance_names: Arc::new(instance_names),
             instance_style_names: Arc::new(instance_style_names),
+            stat_axes,
         })
     }
 }
@@ -467,6 +620,7 @@ impl Source for DesignSpaceIrSource {
             designspace: self.designspace.clone(),
             glyph_names: Arc::new(self.glyphs.keys().cloned().collect()),
             instance: self.instance.clone(),
+            stat_axes: self.stat_axes.clone(),
         }))
     }
 
@@ -638,6 +792,7 @@ struct StaticMetadataWork {
     designspace: Arc<DesignSpaceDocument>,
     glyph_names: Arc<HashSet<GlyphName>>,
     instance: Option<Arc<SelectedInstance>>,
+    stat_axes: Option<Arc<Vec<StatAxis>>>,
 }
 
 #[derive(Debug)]
@@ -1620,6 +1775,12 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
         }
         static_metadata.variations = variations;
         static_metadata.postscript = postscript;
+        if let Some(stat_axes) = &self.stat_axes {
+            static_metadata.set_stat(
+                stat_axes.to_vec(),
+                self.designspace.elided_fallback_name.clone(),
+            );
+        }
 
         context.preliminary_glyph_order.set(glyph_order);
         context.static_metadata.set(static_metadata);

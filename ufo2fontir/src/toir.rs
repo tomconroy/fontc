@@ -266,9 +266,30 @@ pub fn to_ir_axis(axis: &designspace::Axis) -> Result<fontdrasil::types::Axis, E
     })?;
 
     // <https://fonttools.readthedocs.io/en/latest/designspaceLib/xml.html#axis-element>
-    let min = UserCoord::new(axis.minimum.unwrap());
+    // A discrete axis has values instead of a range; it spans them, as
+    // fontTools' DiscreteAxisDescriptor does. Its values don't interpolate:
+    // a designspace with one is cut down to one of them before it is
+    // compiled, see the `subspace` module.
+    let (min, max) = match (axis.minimum, axis.maximum, axis.values.as_deref()) {
+        (Some(min), Some(max), _) => (min, max),
+        (_, _, Some(values)) if !values.is_empty() => values
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(*v), hi.max(*v))
+            }),
+        _ => {
+            return Err(Error::InvalidEntry(
+                "axis",
+                format!(
+                    "axis {:?} has neither minimum and maximum nor values",
+                    axis.name
+                ),
+            ));
+        }
+    };
+    let min = UserCoord::new(min);
     let default = UserCoord::new(axis.default);
-    let max = UserCoord::new(axis.maximum.unwrap());
+    let max = UserCoord::new(max);
 
     // <https://fonttools.readthedocs.io/en/latest/designspaceLib/xml.html#map-element>
     let converter = if let Some(mappings) = &axis.map {

@@ -1,0 +1,4 @@
+languagesystem DFLT dflt;
+feature kern {
+  pos I l -10;
+} kern;

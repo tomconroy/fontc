@@ -34,6 +34,7 @@ ufo2fontir = { version = "2.0.0", path = "../ufo2fontir" }
 bitflags.workspace = true
 
 serde.workspace = true
+serde_json.workspace = true
 
 chrono.workspace = true
 log.workspace = true

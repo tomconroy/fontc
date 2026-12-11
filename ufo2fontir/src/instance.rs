@@ -56,22 +56,22 @@ pub(crate) struct SelectedInstance {
 
 /// An axis as declared, with its map alone: the map needn't cover the
 /// declared range for the source's own location to be convertible.
-struct RawAxis {
-    tag: Tag,
-    name: String,
+pub(crate) struct RawAxis {
+    pub tag: Tag,
+    pub name: String,
     converter: Option<CoordConverter>,
-    default_design: f64,
+    pub default_design: f64,
 }
 
 impl RawAxis {
-    fn to_design(&self, user: f64) -> f64 {
+    pub(crate) fn to_design(&self, user: f64) -> f64 {
         match &self.converter {
             Some(converter) => UserCoord::new(user).to_design(converter).to_f64(),
             None => user,
         }
     }
 
-    fn to_user(&self, design: f64) -> f64 {
+    pub(crate) fn to_user(&self, design: f64) -> f64 {
         match &self.converter {
             Some(converter) => DesignCoord::new(design).to_user(converter).to_f64(),
             None => design,
@@ -79,7 +79,7 @@ impl RawAxis {
     }
 }
 
-fn raw_axes(designspace: &DesignSpaceDocument) -> Result<Vec<RawAxis>, Error> {
+pub(crate) fn raw_axes(designspace: &DesignSpaceDocument) -> Result<Vec<RawAxis>, Error> {
     designspace
         .axes
         .iter()
@@ -115,7 +115,7 @@ fn raw_axes(designspace: &DesignSpaceDocument) -> Result<Vec<RawAxis>, Error> {
 
 /// A location in design coordinates on every axis; a dimension the location
 /// leaves out takes the axis default.
-fn design_location(axes: &[RawAxis], dims: &[designspace::Dimension]) -> Vec<f64> {
+pub(crate) fn design_location(axes: &[RawAxis], dims: &[designspace::Dimension]) -> Vec<f64> {
     axes.iter()
         .map(|axis| {
             dims.iter()
@@ -133,7 +133,7 @@ fn design_location(axes: &[RawAxis], dims: &[designspace::Dimension]) -> Vec<f64
 /// A location as the font stores it, in 16.16 fixed point: comparing these
 /// rather than the f64s tells locations apart as finely as the font can, without
 /// the float noise of mapping a user location through an axis map.
-fn fixed(location: &[f64]) -> Vec<Fixed> {
+pub(crate) fn fixed(location: &[f64]) -> Vec<Fixed> {
     location.iter().copied().map(Fixed::from_f64).collect()
 }
 
