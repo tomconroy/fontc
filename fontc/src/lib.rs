@@ -11180,6 +11180,69 @@ mod tests {
         assert_eq!(advance, (200.0 + stem).round() as u16);
     }
 
+    /// An instance that states only its family and style takes the
+    /// style-map names its axis labels make, as fontmake's splitInterpolable
+    /// gives them (fontTools' getStatNames): the elided fallback "Regular"
+    /// names the family of the RIBBI four, so the Bold is "Discrete Axis
+    /// Regular" Bold with typographic names 16 and 17.
+    #[rstest]
+    #[case("Regular", "Discrete Axis Regular", "Regular", SelectionFlags::REGULAR)]
+    #[case("Medium", "Discrete Axis Medium", "Regular", SelectionFlags::REGULAR)]
+    #[case("Bold", "Discrete Axis Regular", "Bold", SelectionFlags::BOLD)]
+    #[case("Italic", "Discrete Axis Regular", "Italic", SelectionFlags::ITALIC)]
+    #[case(
+        "Medium Italic",
+        "Discrete Axis Medium",
+        "Italic",
+        SelectionFlags::ITALIC
+    )]
+    #[case(
+        "Bold Italic",
+        "Discrete Axis Regular",
+        "Bold Italic",
+        SelectionFlags::BOLD.union(SelectionFlags::ITALIC)
+    )]
+    fn a_discrete_instance_takes_its_style_map_names_from_the_labels(
+        #[case] instance: &str,
+        #[case] family: &str,
+        #[case] subfamily: &str,
+        #[case] ribbi: SelectionFlags,
+    ) {
+        let input =
+            Input::new(&testdata_dir().join("discrete_axis/DiscreteAxisStatNames.designspace"))
+                .unwrap();
+        let source_options = SourceOptions {
+            instance: Some(instance.to_string()),
+            ..Default::default()
+        };
+        let (source, options) =
+            create_source_or_pin(&input, &source_options, Options::default()).unwrap();
+        let mut result = TestCompile::with_source(source, |mut test_options| {
+            test_options.instance = options.instance;
+            test_options
+        });
+        result.run();
+        let font = result.font();
+        let names = font.name().unwrap();
+        let name = |id| resolve_name(&names, id);
+        assert_eq!(
+            (
+                name(NameId::FAMILY_NAME),
+                name(NameId::SUBFAMILY_NAME),
+                name(NameId::TYPOGRAPHIC_FAMILY_NAME),
+                name(NameId::TYPOGRAPHIC_SUBFAMILY_NAME),
+            ),
+            (
+                Some(family.to_string()),
+                Some(subfamily.to_string()),
+                Some("Discrete Axis".to_string()),
+                Some(instance.to_string()),
+            )
+        );
+        let ribbi_bits = SelectionFlags::REGULAR | SelectionFlags::BOLD | SelectionFlags::ITALIC;
+        assert_eq!(font.os2().unwrap().fs_selection() & ribbi_bits, ribbi);
+    }
+
     #[test]
     fn an_instance_between_discrete_masters_is_pinned() {
         // the frontend can't select it (it sits on no master), so it is

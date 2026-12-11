@@ -18,7 +18,11 @@
 //!
 //! A static instance is built from the part of the designspace at its
 //! discrete location, as fontmake builds each interpolable part's instances
-//! (`splitInterpolable`).
+//! (`splitInterpolable`). That part gives an instance the names its axis
+//! labels make (fontTools' `getStatNames`) where it states none: above all
+//! the style-map names (name IDs 1 and 2, the RIBBI bits of fsSelection), so
+//! an instance that says only `stylename="Bold Italic"` is the bold italic of
+//! its family, `Baskervville Regular`.
 //!
 //! <https://github.com/fonttools/fonttools/blob/main/Lib/fontTools/designspaceLib/split.py>
 
@@ -344,11 +348,16 @@ pub(crate) fn requested_location(
 /// `names` are the instances' names in the whole designspace; an instance
 /// without a name attribute keeps the one it has there, so `--instance`
 /// finds it under the same name.
+///
+/// With `make_names`, as fontTools' `splitInterpolable` cuts the part a static
+/// is built from, an instance takes the names [`stat_names`] gives its
+/// location wherever it states none.
 pub(crate) fn cut(
     designspace: &DesignSpaceDocument,
     region: &Region,
     lib: &Dictionary,
     names: &[String],
+    make_names: bool,
 ) -> Result<DesignSpaceDocument, Error> {
     let axes = raw_axes(designspace)?;
     let in_region = |location: &[f64]| {
@@ -434,10 +443,26 @@ pub(crate) fn cut(
         .filter(|(instance, _)| {
             in_region(&full_user_location(&axes, designspace, &instance.location))
         })
-        .map(|(instance, name)| designspace::Instance {
-            name: Some(instance.name.clone().unwrap_or_else(|| name.clone())),
-            location: keep_dims(&instance.location),
-            ..instance.clone()
+        .map(|(instance, name)| {
+            let mut cut = designspace::Instance {
+                name: Some(instance.name.clone().unwrap_or_else(|| name.clone())),
+                location: keep_dims(&instance.location),
+                ..instance.clone()
+            };
+            if make_names {
+                let location = full_user_location(&axes, designspace, &instance.location);
+                let stat = stat_names(designspace, &location);
+                if cut.postscriptfontname.is_none() && cut.stylename.is_none() {
+                    cut.postscriptfontname = stat.postscript_name.clone();
+                }
+                cut.familyname = cut.familyname.or(stat.family_name);
+                cut.stylename = cut.stylename.or(stat.style_name);
+                cut.stylemapfamilyname = cut.stylemapfamilyname.or(stat.style_map_family_name);
+                cut.stylemapstylename = cut
+                    .stylemapstylename
+                    .or(stat.style_map_style_name.map(str::to_string));
+            }
+            cut
         })
         .collect();
 
@@ -463,6 +488,153 @@ pub(crate) fn cut(
         cut.sources[new].localised_family_names = old.localised_family_names.clone();
     }
     Ok(cut)
+}
+
+/// The names the STAT data gives a user location, in English.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct StatNames {
+    /// The default source's family name
+    pub(crate) family_name: Option<String>,
+    /// The location label's name, else the names of the axis labels at the
+    /// location that aren't elidable
+    pub(crate) style_name: Option<String>,
+    /// `<family>-<style>` without spaces
+    pub(crate) postscript_name: Option<String>,
+    /// The family and the style of the location's RIBBI regular
+    pub(crate) style_map_family_name: Option<String>,
+    /// `regular`, `bold`, `italic` or `bold italic`
+    pub(crate) style_map_style_name: Option<&'static str>,
+}
+
+/// Whether two user coordinates are one, compared as the font stores them, so
+/// a value mapped back from design space with float noise still matches.
+fn same(a: f64, b: f64) -> bool {
+    Fixed::from_f64(a) == Fixed::from_f64(b)
+}
+
+/// The names of a user location (a value on every axis), like fontTools'
+/// `getStatNames`. Localized names aren't made.
+pub(crate) fn stat_names(designspace: &DesignSpaceDocument, location: &[f64]) -> StatNames {
+    let family_name = crate::source::default_master(designspace)
+        .ok()
+        .and_then(|(_, source)| source.familyname.clone());
+    let style_name = location_label(designspace, location)
+        .map(|label| label.name.clone())
+        .or_else(|| {
+            let labels = axis_labels(designspace, location);
+            if labels.is_empty() {
+                return None;
+            }
+            let style = labels
+                .iter()
+                .filter(|label| !label.elidable)
+                .map(|label| label.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some(match &designspace.elided_fallback_name {
+                Some(fallback) if style.is_empty() => fallback.clone(),
+                _ => style,
+            })
+        });
+    let (Some(family), Some(style)) = (&family_name, &style_name) else {
+        return StatNames {
+            family_name,
+            style_name,
+            ..Default::default()
+        };
+    };
+    let postscript_name = Some(format!("{family}-{style}").replace(' ', ""));
+    let (ribbi, regular) = ribbi_style(designspace, location);
+    let regular_style = if regular.iter().zip(location).all(|(a, b)| same(*a, *b)) {
+        style.clone()
+    } else {
+        stat_names(designspace, &regular)
+            .style_name
+            .unwrap_or_default()
+    };
+    StatNames {
+        style_map_family_name: Some(format!("{family} {regular_style}").trim().to_string()),
+        style_map_style_name: Some(ribbi),
+        postscript_name,
+        family_name,
+        style_name,
+    }
+}
+
+/// The document's location label at exactly this location, if any.
+fn location_label<'a>(
+    designspace: &'a DesignSpaceDocument,
+    location: &[f64],
+) -> Option<&'a designspace::LocationLabel> {
+    designspace.location_labels.iter().find(|label| {
+        label.location.len() == designspace.axes.len()
+            && designspace.axes.iter().zip(location).all(|(axis, value)| {
+                label.location.iter().any(|dim| {
+                    dim.name == axis.name && dim.uservalue.is_some_and(|v| same(v, *value))
+                })
+            })
+    })
+}
+
+/// The label of each axis at the location, axes with an explicit ordering
+/// first, in that order, then the others as listed.
+fn axis_labels<'a>(
+    designspace: &'a DesignSpaceDocument,
+    location: &[f64],
+) -> Vec<&'a designspace::AxisLabel> {
+    let mut axes: Vec<(&designspace::Axis, f64)> = designspace
+        .axes
+        .iter()
+        .zip(location.iter().copied())
+        .collect();
+    // a stable sort: unordered axes keep their order, after the ordered ones
+    axes.sort_by_key(|(axis, _)| axis.axis_ordering.map_or((1, 0), |order| (0, order)));
+    axes.into_iter()
+        .filter_map(|(axis, value)| {
+            axis.axis_labels.iter().find(|label| {
+                same(label.user_value, value)
+                    || matches!(
+                        (label.user_minimum, label.user_maximum),
+                        (Some(min), Some(max)) if min <= value && value <= max
+                    )
+            })
+        })
+        .collect()
+}
+
+/// The RIBBI style of the location, and where its regular is, like fontTools'
+/// `_getRibbiStyle`: it is bold where a `wght` label links to it from below,
+/// and italic where an `ital` (else `slnt`) label links to it from nearer 0.
+fn ribbi_style(designspace: &DesignSpaceDocument, location: &[f64]) -> (&'static str, Vec<f64>) {
+    let mut regular = location.to_vec();
+    let mut linked_from = |tags: &[&str], from_below: fn(f64, f64) -> bool| {
+        let Some(index) = tags
+            .iter()
+            .find_map(|tag| designspace.axes.iter().position(|axis| axis.tag == *tag))
+        else {
+            return false;
+        };
+        let found = designspace.axes[index].axis_labels.iter().find(|label| {
+            label.linked_user_value.is_some_and(|linked| {
+                same(linked, location[index]) && from_below(label.user_value, linked)
+            })
+        });
+        if let Some(label) = found {
+            regular[index] = label.user_value;
+        }
+        found.is_some()
+    };
+    let bold = linked_from(&["wght"], |value, linked| value < linked);
+    let italic = linked_from(&["ital", "slnt"], |value, linked| {
+        value.abs() < linked.abs()
+    });
+    let style = match (bold, italic) {
+        (false, false) => "regular",
+        (false, true) => "italic",
+        (true, false) => "bold",
+        (true, true) => "bold italic",
+    };
+    (style, regular)
 }
 
 /// The STAT axes of a font cut to the region, like fontTools' `getStatAxes`:
@@ -623,7 +795,7 @@ mod tests {
         );
         let names = ["Foo Italic".to_string(), "Foo Regular".to_string()];
         let region = around(&doc, &[400.0, 1.0, 0.0]);
-        let cut = cut(&doc, &region, &Dictionary::new(), &names).unwrap();
+        let cut = cut(&doc, &region, &Dictionary::new(), &names, false).unwrap();
 
         let axes: Vec<_> = cut.axes.iter().map(|axis| axis.name.as_str()).collect();
         assert_eq!(axes, ["Weight"]);
@@ -681,6 +853,97 @@ mod tests {
             summary,
             [("Weight", vec!["Regular"]), ("Italic", vec!["Italic"])]
         );
+    }
+
+    /// fontTools' getStatNames for Baskervville's labels, at each instance
+    #[test]
+    fn stat_names_are_those_fonttools_makes() {
+        let doc = load(
+            r#"<?xml version="1.0"?><designspace format="5.0">
+            <axes elidedfallbackname="Regular">
+              <axis tag="wght" name="weight" minimum="400" maximum="700" default="400">
+                <map input="400" output="85"/><map input="500" output="102"/>
+                <map input="600" output="120"/><map input="700" output="155"/>
+                <labels>
+                  <label uservalue="400" name="Regular" elidable="true" linkeduservalue="700"/>
+                  <label uservalue="500" name="Medium"/>
+                  <label uservalue="600" name="SemiBold"/>
+                  <label uservalue="700" name="Bold"/>
+                </labels>
+              </axis>
+              <axis tag="ital" name="italic" values="0 1" default="0">
+                <labels>
+                  <label uservalue="0" name="Upright" elidable="true" linkeduservalue="1"/>
+                  <label uservalue="1" name="Italic"/>
+                </labels>
+              </axis>
+            </axes>
+            <sources>
+              <source filename="R.ufo" familyname="Baskervville" stylename="Regular"><location><dimension name="weight" xvalue="85"/><dimension name="italic" xvalue="0"/></location></source>
+            </sources></designspace>"#,
+        );
+        let names: Vec<_> = [
+            (400.0, 0.0),
+            (500.0, 0.0),
+            (700.0, 0.0),
+            (400.0, 1.0),
+            (600.0, 1.0),
+            (700.0, 1.0),
+        ]
+        .iter()
+        .map(|(wght, ital)| {
+            let names = stat_names(&doc, &[*wght, *ital]);
+            (
+                names.style_name.unwrap(),
+                names.postscript_name.unwrap(),
+                names.style_map_family_name.unwrap(),
+                names.style_map_style_name.unwrap(),
+            )
+        })
+        .collect();
+        let expected = [
+            (
+                "Regular",
+                "Baskervville-Regular",
+                "Baskervville Regular",
+                "regular",
+            ),
+            (
+                "Medium",
+                "Baskervville-Medium",
+                "Baskervville Medium",
+                "regular",
+            ),
+            ("Bold", "Baskervville-Bold", "Baskervville Regular", "bold"),
+            (
+                "Italic",
+                "Baskervville-Italic",
+                "Baskervville Regular",
+                "italic",
+            ),
+            (
+                "SemiBold Italic",
+                "Baskervville-SemiBoldItalic",
+                "Baskervville SemiBold",
+                "italic",
+            ),
+            (
+                "Bold Italic",
+                "Baskervville-BoldItalic",
+                "Baskervville Regular",
+                "bold italic",
+            ),
+        ]
+        .map(|(a, b, c, d)| (a.to_string(), b.to_string(), c.to_string(), d));
+        assert_eq!(names, expected);
+        // without labels there are no names to make
+        let bare = load(
+            r#"<?xml version="1.0"?><designspace format="5.0"><axes>
+              <axis tag="wght" name="Weight" minimum="400" maximum="700" default="400"/>
+            </axes><sources><source filename="R.ufo" familyname="Foo"><location><dimension name="Weight" xvalue="400"/></location></source></sources></designspace>"#,
+        );
+        let names = stat_names(&bare, &[700.0]);
+        assert_eq!((names.style_name, names.style_map_style_name), (None, None));
     }
 
     #[test]

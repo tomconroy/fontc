@@ -1,5 +1,5 @@
-"""Generate fontc's discrete-axis test fixture: four UFOs and two designspaces."""
-import sys, pathlib, shutil
+"""Generate fontc's discrete-axis test fixture: four UFOs and three designspaces."""
+import re, sys, pathlib, shutil
 import ufoLib2
 from ufoLib2.objects import Glyph
 
@@ -101,3 +101,9 @@ VFS = """  <variable-fonts>
 HEAD = "<?xml version='1.0' encoding='UTF-8'?>\n<!-- A continuous weight axis and a discrete italic axis, like Baskervville's, made by make_fixture.py -->\n<designspace format=\"5.0\">\n"
 (out / "DiscreteAxis.designspace").write_text(HEAD + AXES + SOURCES + VFS + INSTANCES + "</designspace>\n")
 (out / "DiscreteAxisNoVF.designspace").write_text(HEAD + AXES + SOURCES + INSTANCES + "</designspace>\n")
+# Instances that state only their family and style, the style-map names left
+# to the axis labels as fontmake makes them, and an elided fallback name
+LABEL_HEAD = HEAD.replace("made by make_fixture.py", "style-map names from the labels, made by make_fixture.py")
+LABEL_AXES = AXES.replace("  <axes>", '  <axes elidedfallbackname="Regular">', 1)
+LABEL_INSTANCES = re.sub(r' stylemap(family|style)name="[^"]*"', "", INSTANCES)
+(out / "DiscreteAxisStatNames.designspace").write_text(LABEL_HEAD + LABEL_AXES + SOURCES + VFS + LABEL_INSTANCES + "</designspace>\n")

@@ -133,6 +133,9 @@ struct Part {
     lib: Dictionary,
     /// The STAT axes of a variable font cut from the designspace
     stat_axes: Option<Vec<StatAxis>>,
+    /// Whether instances take the names the axis labels give them where they
+    /// state none, as in a part fontmake builds statics from
+    make_names: bool,
 }
 
 impl Part {
@@ -143,6 +146,7 @@ impl Part {
             region: subspace::around(designspace, user_location),
             lib: Dictionary::new(),
             stat_axes: None,
+            make_names: true,
         }
     }
 }
@@ -203,6 +207,8 @@ fn selected_part(
         region: font.region.clone(),
         lib: font.lib.clone(),
         stat_axes: Some(subspace::stat_axes(designspace, &font.region)?),
+        // as fontTools' splitVariableFonts, which fontmake builds them with
+        make_names: false,
     }))
 }
 
@@ -427,7 +433,13 @@ impl DesignSpaceIrSource {
             &instance_style_names,
             selection,
         )? {
-            designspace = subspace::cut(&designspace, &part.region, &part.lib, &instance_names)?;
+            designspace = subspace::cut(
+                &designspace,
+                &part.region,
+                &part.lib,
+                &instance_names,
+                part.make_names,
+            )?;
             stat_axes = part.stat_axes.map(Arc::new);
         }
         let instance = requested
