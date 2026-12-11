@@ -132,6 +132,25 @@ pub struct Args {
     #[arg(long, value_name = "NAME")]
     pub instance: Option<String>,
 
+    /// Build the variable font with this name (designspace sources only)
+    ///
+    /// A designspace defines one variable font per <variable-font> element,
+    /// or, without a <variable-fonts> element, one per combination of
+    /// discrete axis values, named as fontTools names them
+    /// ("MyFont-VF-ital1.0"; "MyFont-VF" when there are no discrete axes).
+    /// A source that defines several needs this; --list-variable-fonts lists
+    /// them. An axis the font holds at one value leaves fvar and stays in
+    /// STAT, as fontmake builds it.
+    #[arg(long, value_name = "NAME", conflicts_with = "instance")]
+    #[serde(default)]
+    pub variable_font: Option<String>,
+
+    /// Print the variable fonts the source defines, as a JSON array of
+    /// {"name", "filename"} objects, and exit without compiling
+    #[arg(long, default_value = "false")]
+    #[serde(default)]
+    pub list_variable_fonts: bool,
+
     /// Custom GlyphData XML file with glyph info (production name, category,
     /// subCategory, etc.). Can be used more than once, later files taking
     /// precedence (for Glyphs sources only).
@@ -257,6 +276,8 @@ impl Args {
     pub fn source_options(&self) -> SourceOptions {
         SourceOptions {
             instance: self.instance.clone(),
+            variable_font: self.variable_font.clone(),
+            around_instance: None,
             glyph_data: self.glyph_data.clone(),
         }
     }
@@ -345,6 +366,33 @@ mod tests {
         let mut argv = vec!["program", "dont.care.designspace"];
         argv.extend_from_slice(args);
         Args::parse_from(argv)
+    }
+
+    #[test]
+    fn variable_font_is_a_source_option() {
+        assert_eq!(parse(&[]).source_options().variable_font, None);
+        assert_eq!(
+            parse(&["--variable-font", "MyFontVF-Italic"])
+                .source_options()
+                .variable_font
+                .as_deref(),
+            Some("MyFontVF-Italic")
+        );
+        assert!(parse(&["--list-variable-fonts"]).list_variable_fonts);
+    }
+
+    #[test]
+    fn variable_font_and_instance_exclude_each_other() {
+        let err = Args::try_parse_from([
+            "program",
+            "dont.care.designspace",
+            "--variable-font",
+            "MyFontVF",
+            "--instance",
+            "Bold",
+        ])
+        .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     #[test]

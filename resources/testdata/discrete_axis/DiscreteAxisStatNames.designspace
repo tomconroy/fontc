@@ -1,0 +1,67 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!-- A continuous weight axis and a discrete italic axis, like Baskervville's, style-map names from the labels, made by make_fixture.py -->
+<designspace format="5.0">
+  <axes elidedfallbackname="Regular">
+    <axis tag="wght" name="Weight" minimum="400" maximum="700" default="400">
+      <labels>
+        <label uservalue="400" name="Regular" elidable="true" linkeduservalue="700"/>
+        <label uservalue="500" name="Medium"/>
+        <label uservalue="700" name="Bold"/>
+      </labels>
+    </axis>
+    <axis tag="ital" name="Italic" values="0 1" default="0">
+      <labels>
+        <label uservalue="0" name="Upright" elidable="true" linkeduservalue="1"/>
+        <label uservalue="1" name="Italic"/>
+      </labels>
+    </axis>
+  </axes>
+  <sources>
+    <source filename="DiscreteAxis-Regular.ufo" name="Discrete Axis Regular" familyname="Discrete Axis" stylename="Regular">
+      <location><dimension name="Weight" xvalue="400"/><dimension name="Italic" xvalue="0"/></location>
+    </source>
+    <source filename="DiscreteAxis-Bold.ufo" name="Discrete Axis Bold" familyname="Discrete Axis" stylename="Bold">
+      <location><dimension name="Weight" xvalue="700"/><dimension name="Italic" xvalue="0"/></location>
+    </source>
+    <source filename="DiscreteAxis-Italic.ufo" name="Discrete Axis Italic" familyname="Discrete Axis" stylename="Italic">
+      <location><dimension name="Weight" xvalue="400"/><dimension name="Italic" xvalue="1"/></location>
+    </source>
+    <source filename="DiscreteAxis-BoldItalic.ufo" name="Discrete Axis Bold Italic" familyname="Discrete Axis" stylename="Bold Italic">
+      <location><dimension name="Weight" xvalue="700"/><dimension name="Italic" xvalue="1"/></location>
+    </source>
+  </sources>
+  <variable-fonts>
+    <variable-font name="DiscreteAxisVF">
+      <axis-subsets>
+        <axis-subset name="Weight"/>
+        <axis-subset name="Italic" uservalue="0"/>
+      </axis-subsets>
+    </variable-font>
+    <variable-font name="DiscreteAxisVF-Italic">
+      <axis-subsets>
+        <axis-subset name="Weight"/>
+        <axis-subset name="Italic" uservalue="1"/>
+      </axis-subsets>
+    </variable-font>
+  </variable-fonts>
+  <instances>
+    <instance name="Discrete Axis Regular" familyname="Discrete Axis" stylename="Regular" filename="instances/DiscreteAxis-Regular.ufo">
+      <location><dimension name="Weight" xvalue="400"/><dimension name="Italic" xvalue="0"/></location>
+    </instance>
+    <instance name="Discrete Axis Medium" familyname="Discrete Axis" stylename="Medium" filename="instances/DiscreteAxis-Medium.ufo">
+      <location><dimension name="Weight" xvalue="500"/><dimension name="Italic" xvalue="0"/></location>
+    </instance>
+    <instance name="Discrete Axis Bold" familyname="Discrete Axis" stylename="Bold" filename="instances/DiscreteAxis-Bold.ufo">
+      <location><dimension name="Weight" xvalue="700"/><dimension name="Italic" xvalue="0"/></location>
+    </instance>
+    <instance name="Discrete Axis Italic" familyname="Discrete Axis" stylename="Italic" filename="instances/DiscreteAxis-Italic.ufo">
+      <location><dimension name="Weight" xvalue="400"/><dimension name="Italic" xvalue="1"/></location>
+    </instance>
+    <instance name="Discrete Axis Medium Italic" familyname="Discrete Axis" stylename="Medium Italic" filename="instances/DiscreteAxis-MediumItalic.ufo">
+      <location><dimension name="Weight" xvalue="500"/><dimension name="Italic" xvalue="1"/></location>
+    </instance>
+    <instance name="Discrete Axis Bold Italic" familyname="Discrete Axis" stylename="Bold Italic" filename="instances/DiscreteAxis-BoldItalic.ufo">
+      <location><dimension name="Weight" xvalue="700"/><dimension name="Italic" xvalue="1"/></location>
+    </instance>
+  </instances>
+</designspace>

@@ -14,7 +14,8 @@ pub use fontir::instance::InstanceSpec; // Re-export for library users
 pub use fontir::orchestration::Flags; // Re-export for library users
 use fontra2fontir::source::FontraIrSource;
 use glyphs2fontir::source::GlyphsIrSource;
-use ufo2fontir::source::{DesignSpaceIrSource, is_ufo_json};
+pub use ufo2fontir::source::VariableFont;
+use ufo2fontir::source::{DesignSpaceIrSource, Selection, is_ufo_json};
 use workload::Workload;
 
 use std::{
@@ -77,6 +78,11 @@ impl Input {
     #[tracing::instrument(skip_all)]
     pub fn create_source(&self, options: &SourceOptions) -> Result<Box<dyn Source>, Error> {
         let instance = options.instance.as_deref();
+        if (options.variable_font.is_some() || options.around_instance.is_some())
+            && !matches!(self, Input::DesignSpacePath(_))
+        {
+            return Err(Error::VariableFontUnsupported);
+        }
         if instance.is_some()
             && !matches!(
                 self,
@@ -89,7 +95,14 @@ impl Input {
             return Err(Error::GlyphDataRequiresGlyphsSource);
         }
         match self {
-            Input::DesignSpacePath(path) => Ok(Box::new(DesignSpaceIrSource::new(path, instance)?)),
+            Input::DesignSpacePath(path) => Ok(Box::new(DesignSpaceIrSource::with_selection(
+                path,
+                Selection {
+                    instance,
+                    variable_font: options.variable_font.as_deref(),
+                    around_instance: options.around_instance.as_deref(),
+                },
+            )?)),
             Input::GlyphsPath(path) => Ok(Box::new(GlyphsIrSource::new(
                 path,
                 instance,
@@ -107,7 +120,28 @@ impl Input {
     /// They are what [`SourceOptions::instance`] can request, see
     /// [`Source::instances`].
     pub fn instances(&self) -> Result<Vec<String>, Error> {
-        Ok(self.create_source(&SourceOptions::default())?.instances())
+        match self {
+            // read straight from the document, which may define several
+            // variable fonts and so build none without a selection
+            Input::DesignSpacePath(path) => {
+                Ok(ufo2fontir::source::designspace_instance_names(path)?)
+            }
+            _ => Ok(self.create_source(&SourceOptions::default())?.instances()),
+        }
+    }
+
+    /// The variable fonts the source defines, which
+    /// [`SourceOptions::variable_font`] selects from.
+    ///
+    /// A designspace's `<variable-font>` elements, or, when it has none, one
+    /// font per combination of discrete axis values, named as fontTools names
+    /// them (`MyFont-VF-ital0.0`; `MyFont-VF` when there are no discrete
+    /// axes). Only a designspace or UFO defines them.
+    pub fn variable_fonts(&self) -> Result<Vec<VariableFont>, Error> {
+        match self {
+            Input::DesignSpacePath(path) => Ok(ufo2fontir::source::variable_fonts(path)?),
+            _ => Err(Error::VariableFontUnsupported),
+        }
     }
 }
 
@@ -178,6 +212,17 @@ pub struct SourceOptions {
     /// source the instance's full name, `"{family} {name}"`; for a designspace
     /// the instance's `name` attribute, else its `"{family} {style}"`.
     pub instance: Option<String>,
+    /// Build the variable font with this name (designspace sources only).
+    ///
+    /// A designspace with discrete axes, or a `<variable-fonts>` element,
+    /// can define several, see [`Input::variable_fonts`]; without a name, a
+    /// source that defines more than one is an error that lists them.
+    pub variable_font: Option<String>,
+    /// Read only the interpolable part of a designspace that this instance
+    /// (or user location) is in: its sources at the instance's discrete
+    /// location. This is the whole source an instance between masters is
+    /// interpolated from; set by [`run`] itself.
+    pub around_instance: Option<String>,
     /// User-provided GlyphData XML files, applied in order, later ones taking
     /// precedence (Glyphs sources only).
     pub glyph_data: Vec<PathBuf>,
@@ -259,8 +304,11 @@ fn create_source_or_pin(
     let Ok(spec) = requested.parse::<InstanceSpec>() else {
         return Err(cant_select);
     };
+    // the whole source is the part the instance is in: a designspace's sources
+    // at its discrete location
     let whole_source = input.create_source(&SourceOptions {
         instance: None,
+        around_instance: matches!(input, Input::DesignSpacePath(_)).then(|| requested.to_string()),
         ..source_options.clone()
     })?;
 
@@ -516,6 +564,16 @@ mod tests {
             source_options: &SourceOptions,
             adjust_options: impl Fn(Options) -> Options,
         ) -> TestCompile {
+            let input = Input::new(&testdata_dir().join(source_file)).unwrap();
+            let source = input.create_source(source_options).unwrap();
+            Self::with_source(source, adjust_options)
+        }
+
+        /// Compile `source`, already created; see [`create_source_or_pin`].
+        fn with_source(
+            source: Box<dyn Source>,
+            adjust_options: impl FnOnce(Options) -> Options,
+        ) -> TestCompile {
             let _ = tracing_subscriber::fmt().with_test_writer().try_init();
 
             let temp_dir = tempdir().unwrap();
@@ -523,8 +581,6 @@ mod tests {
 
             info!("Compile {options:?}");
 
-            let input = Input::new(&testdata_dir().join(source_file)).unwrap();
-            let source = input.create_source(source_options).unwrap();
             let flags = merge_compilation_flags(&options, &*source);
 
             init_paths(&options).unwrap();
@@ -10851,6 +10907,360 @@ mod tests {
             result.run_expect_err().to_string(),
             "3 glyphs are drawn with path strokes, which fontc can't expand yet: hyphen, endash, \
              underscore"
+        );
+    }
+
+    // ---- designspace discrete axes: one variable font at a time ----
+
+    const DISCRETE: &str = "discrete_axis/DiscreteAxis.designspace";
+    const DISCRETE_NO_VF: &str = "discrete_axis/DiscreteAxisNoVF.designspace";
+
+    fn variable_font_names(source: &str) -> Vec<String> {
+        Input::new(&testdata_dir().join(source))
+            .unwrap()
+            .variable_fonts()
+            .unwrap()
+            .into_iter()
+            .map(|font| font.name)
+            .collect()
+    }
+
+    #[test]
+    fn a_designspace_lists_its_variable_fonts() {
+        assert_eq!(
+            variable_font_names(DISCRETE),
+            ["DiscreteAxisVF", "DiscreteAxisVF-Italic"]
+        );
+        // without <variable-fonts>, one per discrete value, as fontTools names them
+        assert_eq!(
+            variable_font_names(DISCRETE_NO_VF),
+            ["DiscreteAxisNoVF-VF-ital0.0", "DiscreteAxisNoVF-VF-ital1.0"]
+        );
+        // and with no discrete axis, the one font of the whole designspace
+        assert_eq!(variable_font_names("wght_var.designspace"), ["wght_var-VF"]);
+    }
+
+    #[test]
+    fn variable_fonts_are_only_a_designspace_thing() {
+        let input = Input::new(&testdata_dir().join("glyphs3/WghtVar.glyphs")).unwrap();
+        assert!(matches!(
+            input.variable_fonts(),
+            Err(Error::VariableFontUnsupported)
+        ));
+        assert!(matches!(
+            input.create_source(&SourceOptions {
+                variable_font: Some("WghtVar-VF".to_string()),
+                ..Default::default()
+            }),
+            Err(Error::VariableFontUnsupported)
+        ));
+    }
+
+    fn create_error(source: &str, source_options: &SourceOptions) -> String {
+        Input::new(&testdata_dir().join(source))
+            .unwrap()
+            .create_source(source_options)
+            .err()
+            .expect("the source should be refused")
+            .to_string()
+    }
+
+    #[test]
+    fn several_variable_fonts_need_a_choice() {
+        // never a silently dropped font: no choice is an error naming them all
+        assert_eq!(
+            create_error(DISCRETE, &SourceOptions::default()),
+            "The source defines 2 variable fonts; choose one with \
+             --variable-font: \"DiscreteAxisVF\", \"DiscreteAxisVF-Italic\""
+        );
+        assert_eq!(
+            create_error(
+                DISCRETE,
+                &SourceOptions {
+                    variable_font: Some("DiscreteAxisVF-Bold".to_string()),
+                    ..Default::default()
+                }
+            ),
+            "The source defines no variable font \"DiscreteAxisVF-Bold\"; \
+             it defines \"DiscreteAxisVF\", \"DiscreteAxisVF-Italic\""
+        );
+    }
+
+    fn compile_variable_font(source: &str, name: &str) -> TestCompile {
+        let mut result = TestCompile::new_with_source_options(
+            source,
+            &SourceOptions {
+                variable_font: Some(name.to_string()),
+                ..Default::default()
+            },
+            |options| options,
+        );
+        result.run();
+        result
+    }
+
+    /// A STAT axis value as (tag, value, name, flags, linked value).
+    type StatValue = (Tag, f64, String, u16, Option<f64>);
+
+    /// The STAT axes' tags and their axis values.
+    fn stat_summary(result: &TestCompile) -> (Vec<Tag>, Vec<StatValue>) {
+        let font = result.font();
+        let stat = font.stat().unwrap();
+        let names = font.name().unwrap();
+        let tags: Vec<Tag> = stat
+            .design_axes()
+            .unwrap()
+            .iter()
+            .map(|axis| axis.axis_tag())
+            .collect();
+        let values = stat
+            .offset_to_axis_values()
+            .unwrap()
+            .unwrap()
+            .axis_values()
+            .iter()
+            .map(|value| match value.unwrap() {
+                write_fonts::read::tables::stat::AxisValue::Format1(v) => (
+                    tags[v.axis_index() as usize],
+                    v.value().to_f64(),
+                    resolve_name(&names, v.value_name_id()).unwrap(),
+                    v.flags().bits(),
+                    None,
+                ),
+                write_fonts::read::tables::stat::AxisValue::Format3(v) => (
+                    tags[v.axis_index() as usize],
+                    v.value().to_f64(),
+                    resolve_name(&names, v.value_name_id()).unwrap(),
+                    v.flags().bits(),
+                    Some(v.linked_value().to_f64()),
+                ),
+                _ => panic!("unexpected axis value format"),
+            })
+            .collect();
+        (tags, values)
+    }
+
+    /// What fontmake builds from the same designspace, per dump.py.
+    #[rstest]
+    #[case(DISCRETE, "DiscreteAxisVF", false)]
+    #[case(DISCRETE, "DiscreteAxisVF-Italic", true)]
+    #[case(DISCRETE_NO_VF, "DiscreteAxisNoVF-VF-ital0.0", false)]
+    #[case(DISCRETE_NO_VF, "DiscreteAxisNoVF-VF-ital1.0", true)]
+    fn a_discrete_axis_leaves_fvar_and_stays_in_stat(
+        #[case] source: &str,
+        #[case] name: &str,
+        #[case] italic: bool,
+    ) {
+        let result = compile_variable_font(source, name);
+        let font = result.font();
+        let wght = Tag::new(b"wght");
+        let ital = Tag::new(b"ital");
+
+        let fvar = font.fvar().unwrap();
+        let axes: Vec<_> = fvar
+            .axes()
+            .unwrap()
+            .iter()
+            .map(|a| (a.axis_tag(), a.min_value().to_f64(), a.max_value().to_f64()))
+            .collect();
+        assert_eq!(axes, [(wght, 400.0, 700.0)]);
+        let names = font.name().unwrap();
+        let fvar_instances: Vec<_> = fvar
+            .instances()
+            .unwrap()
+            .iter()
+            .map(|i| resolve_name(&names, i.unwrap().subfamily_name_id).unwrap())
+            .collect();
+        let expected_instances = if italic {
+            ["Italic", "Medium Italic", "Bold Italic"]
+        } else {
+            ["Regular", "Medium", "Bold"]
+        };
+        assert_eq!(fvar_instances, expected_instances);
+
+        let (stat_axes, stat_values) = stat_summary(&result);
+        assert_eq!(stat_axes, [wght, ital]);
+        let ital_label = if italic {
+            (ital, 1.0, "Italic".to_string(), 0, None)
+        } else {
+            (ital, 0.0, "Upright".to_string(), 2, Some(1.0))
+        };
+        assert_eq!(
+            stat_values,
+            [
+                (wght, 400.0, "Regular".to_string(), 2, Some(700.0)),
+                (wght, 500.0, "Medium".to_string(), 0, None),
+                (wght, 700.0, "Bold".to_string(), 0, None),
+                ital_label,
+            ]
+        );
+
+        assert_eq!(
+            resolve_name(&names, NameId::SUBFAMILY_NAME).as_deref(),
+            Some(if italic { "Italic" } else { "Regular" })
+        );
+        let os2 = font.os2().unwrap();
+        assert_eq!(
+            os2.fs_selection().contains(SelectionFlags::ITALIC),
+            italic,
+            "{:?}",
+            os2.fs_selection()
+        );
+        assert_eq!(
+            font.head().unwrap().mac_style().bits(),
+            if italic { 2 } else { 0 }
+        );
+        assert_eq!(
+            font.post().unwrap().italic_angle().to_f64(),
+            if italic { -12.0 } else { 0.0 }
+        );
+        // the italic masters' outlines, slanted, not the upright ones
+        let glyph = result.read_ir_glyph("I");
+        let right = kurbo::Shape::bounding_box(&glyph.default_instance().contours[0]).x1;
+        assert_eq!(right, if italic { 329.0 } else { 180.0 });
+        assert_eq!(glyph.sources().len(), 2, "one master per weight");
+    }
+
+    #[test]
+    fn the_variable_font_named_after_the_whole_designspace_changes_nothing() {
+        let whole = TestCompile::compile_source("wght_var.designspace");
+        let named = compile_variable_font("wght_var.designspace", "wght_var-VF");
+        assert_eq!(whole.raw_font, named.raw_font);
+    }
+
+    /// Every instance builds through --instance, uprights and italics, on a
+    /// master or between masters, from the masters at its discrete location.
+    #[rstest]
+    #[case("Discrete Axis Regular", "Regular", false, 400)]
+    #[case("Bold", "Bold", false, 700)]
+    #[case("Discrete Axis Italic", "Italic", true, 400)]
+    #[case("Bold Italic", "Bold Italic", true, 700)]
+    #[case("Medium", "Regular", false, 500)]
+    #[case("Medium Italic", "Italic", true, 500)]
+    #[case("Discrete Axis Medium Italic", "Italic", true, 500)]
+    fn every_instance_of_a_discrete_designspace_builds(
+        #[case] instance: &str,
+        #[case] subfamily: &str,
+        #[case] italic: bool,
+        #[case] weight: u16,
+    ) {
+        let input = Input::new(&testdata_dir().join(DISCRETE)).unwrap();
+        let source_options = SourceOptions {
+            instance: Some(instance.to_string()),
+            ..Default::default()
+        };
+        let (source, options) =
+            create_source_or_pin(&input, &source_options, Options::default()).unwrap();
+        let mut result = TestCompile::with_source(source, |mut test_options| {
+            test_options.instance = options.instance;
+            test_options
+        });
+        result.run();
+        let font = result.font();
+        assert!(font.fvar().is_err(), "a static has no fvar");
+        let names = font.name().unwrap();
+        assert_eq!(
+            resolve_name(&names, NameId::SUBFAMILY_NAME).as_deref(),
+            Some(subfamily)
+        );
+        let os2 = font.os2().unwrap();
+        assert_eq!(os2.us_weight_class(), weight);
+        assert_eq!(os2.fs_selection().contains(SelectionFlags::ITALIC), italic);
+        assert_eq!(
+            font.post().unwrap().italic_angle().to_f64(),
+            if italic { -12.0 } else { 0.0 }
+        );
+        // I is 200 units wider than its stem: 80 at 400, 160 at 700
+        let advance = font
+            .hmtx()
+            .unwrap()
+            .advance(result.get_gid("I").into())
+            .unwrap();
+        let stem = 80.0 + (weight - 400) as f64 * 80.0 / 300.0;
+        assert_eq!(advance, (200.0 + stem).round() as u16);
+    }
+
+    /// An instance that states only its family and style takes the
+    /// style-map names its axis labels make, as fontmake's splitInterpolable
+    /// gives them (fontTools' getStatNames): the elided fallback "Regular"
+    /// names the family of the RIBBI four, so the Bold is "Discrete Axis
+    /// Regular" Bold with typographic names 16 and 17.
+    #[rstest]
+    #[case("Regular", "Discrete Axis Regular", "Regular", SelectionFlags::REGULAR)]
+    #[case("Medium", "Discrete Axis Medium", "Regular", SelectionFlags::REGULAR)]
+    #[case("Bold", "Discrete Axis Regular", "Bold", SelectionFlags::BOLD)]
+    #[case("Italic", "Discrete Axis Regular", "Italic", SelectionFlags::ITALIC)]
+    #[case(
+        "Medium Italic",
+        "Discrete Axis Medium",
+        "Italic",
+        SelectionFlags::ITALIC
+    )]
+    #[case(
+        "Bold Italic",
+        "Discrete Axis Regular",
+        "Bold Italic",
+        SelectionFlags::BOLD.union(SelectionFlags::ITALIC)
+    )]
+    fn a_discrete_instance_takes_its_style_map_names_from_the_labels(
+        #[case] instance: &str,
+        #[case] family: &str,
+        #[case] subfamily: &str,
+        #[case] ribbi: SelectionFlags,
+    ) {
+        let input =
+            Input::new(&testdata_dir().join("discrete_axis/DiscreteAxisStatNames.designspace"))
+                .unwrap();
+        let source_options = SourceOptions {
+            instance: Some(instance.to_string()),
+            ..Default::default()
+        };
+        let (source, options) =
+            create_source_or_pin(&input, &source_options, Options::default()).unwrap();
+        let mut result = TestCompile::with_source(source, |mut test_options| {
+            test_options.instance = options.instance;
+            test_options
+        });
+        result.run();
+        let font = result.font();
+        let names = font.name().unwrap();
+        let name = |id| resolve_name(&names, id);
+        assert_eq!(
+            (
+                name(NameId::FAMILY_NAME),
+                name(NameId::SUBFAMILY_NAME),
+                name(NameId::TYPOGRAPHIC_FAMILY_NAME),
+                name(NameId::TYPOGRAPHIC_SUBFAMILY_NAME),
+            ),
+            (
+                Some(family.to_string()),
+                Some(subfamily.to_string()),
+                Some("Discrete Axis".to_string()),
+                Some(instance.to_string()),
+            )
+        );
+        let ribbi_bits = SelectionFlags::REGULAR | SelectionFlags::BOLD | SelectionFlags::ITALIC;
+        assert_eq!(font.os2().unwrap().fs_selection() & ribbi_bits, ribbi);
+    }
+
+    #[test]
+    fn an_instance_between_discrete_masters_is_pinned() {
+        // the frontend can't select it (it sits on no master), so it is
+        // interpolated, from the part of the designspace at ital=1: see
+        // every_instance_of_a_discrete_designspace_builds for the font
+        let input = Input::new(&testdata_dir().join(DISCRETE)).unwrap();
+        let (_source, options) = create_source_or_pin(
+            &input,
+            &SourceOptions {
+                instance: Some("Medium Italic".to_string()),
+                ..Default::default()
+            },
+            Options::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            options.instance,
+            Some(InstanceSpec::Named("Medium Italic".to_string()))
         );
     }
 }

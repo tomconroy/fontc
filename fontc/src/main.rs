@@ -52,9 +52,24 @@ fn run(args: Args) -> Result<(), Error> {
     let _logging_guard = init_logging(&args);
 
     let input = args.source()?;
+    if args.list_variable_fonts {
+        return print_variable_fonts(&input);
+    }
     let source_options = args.source_options();
     let options = args.try_into()?;
     fontc::run(input, &source_options, options)
+}
+
+/// `--list-variable-fonts`: what `--variable-font` can select, and the file
+/// name the designspace gives each, as JSON.
+fn print_variable_fonts(input: &fontc::Input) -> Result<(), Error> {
+    let fonts: Vec<_> = input
+        .variable_fonts()?
+        .into_iter()
+        .map(|font| serde_json::json!({ "name": font.name, "filename": font.filename }))
+        .collect();
+    writeln!(std::io::stdout(), "{}", serde_json::Value::Array(fonts))
+        .map_err(Error::StdioWriteFail)
 }
 
 fn print_verbose_version() -> Result<(), std::io::Error> {
