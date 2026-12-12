@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::PathBuf,
     str::FromStr,
     sync::OnceLock,
@@ -31,19 +31,28 @@ use glyphs_reader::{
     ShapeAttributes,
 };
 
+/// The layer's contours and components.
+///
+/// `strokes` has, at the index of each stroked path among `shapes`, the
+/// outline the stroke draws (see [`expand_strokes`]), which the layer draws
+/// in place of the path.
 pub(crate) fn to_ir_contours_and_components(
     glyph_name: GlyphName,
     shapes: &[Shape],
+    strokes: &[Option<Vec<BezPath>>],
     erase_open_corners: bool,
 ) -> Result<(Vec<BezPath>, Vec<ir::Component>), BadGlyph> {
     // For most glyphs in most fonts all the shapes are contours so it's a good guess
     let mut contours = Vec::with_capacity(shapes.len());
     let mut components = Vec::new();
 
-    for shape in shapes.iter() {
+    for (index, shape) in shapes.iter().enumerate() {
         match shape {
             Shape::Component(component) => {
                 components.push(to_ir_component(glyph_name.clone(), component))
+            }
+            Shape::Path(_) if let Some(Some(outline)) = strokes.get(index) => {
+                contours.extend(outline.iter().cloned())
             }
             Shape::Path(path) => contours.push(
                 to_ir_path(glyph_name.clone(), path, erase_open_corners)
@@ -673,126 +682,185 @@ fn instantiate_on_master(font: &mut Font, full_name: &str) -> Result<(), Error> 
     Ok(())
 }
 
-/// How many glyph names an error lists before it says how many more there are.
-const LISTED_GLYPHS: usize = 10;
-
-/// Fail when an exported glyph is drawn with a path stroke.
+/// The outline each stroked path of `layers` is drawn with, by layer and by
+/// shape index (`None` for a shape that isn't a stroked path).
 ///
-/// Glyphs expands a stroked path (one with a stroke width or height) into an
-/// outline on export; fontc doesn't, so the path would
-/// reach the font as the bare line it follows, a glyph with no area. A glyph
-/// counts when it draws a stroke itself, or uses a component that does, at
-/// any depth; one that doesn't export counts only through a glyph that does.
-/// A plain open path, without stroke attributes, is not a stroke: Glyphs
-/// exports it with no area too.
-///
-/// Asks of the font as it is built: after an instance's custom parameters
-/// (a removed glyph doesn't count) and its alternate layers. Not when the
-/// source is read, so that its instances can still be listed.
-pub(crate) fn refuse_stroked_paths(
-    font: &Font,
-    color_glyphs: &IndexMap<SmolStr, Vec<SmolStr>>,
-) -> Result<(), Error> {
-    // what a glyph draws: its own layers, and the glyphs its color layers
-    // were split into, which the source doesn't have and so are never named
-    fn draws(glyph: &Glyph) -> Vec<&Shape> {
-        glyph
-            .layers
-            .iter()
-            .chain(glyph.bracket_layers.iter())
-            .flat_map(|layer| layer.shapes.iter())
-            .collect()
-    }
-    fn split_into<'a>(
-        color_glyphs: &'a IndexMap<SmolStr, Vec<SmolStr>>,
-        name: &str,
-    ) -> &'a [SmolStr] {
-        color_glyphs
-            .get(name)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-    let split_off: HashSet<&str> = color_glyphs
-        .values()
-        .flatten()
-        .map(SmolStr::as_str)
+/// Glyphs stores a stroked path (one with a stroke width or height) as the
+/// line the stroke follows and exports the outline around it; so does this
+/// (see the `glyphs-stroke` crate). `layers` are the sources of one glyph,
+/// which must interpolate: when there are several, each path's are expanded
+/// together, to outlines with the same contours and nodes, and when that
+/// can't be done the glyph is an error. A stroke Glyphs wouldn't draw the
+/// way `glyphs-stroke` does (a cap kind it doesn't have, a thickness that
+/// isn't positive) is an error too.
+pub(crate) fn expand_strokes(
+    glyph_name: &GlyphName,
+    layers: &[&Layer],
+) -> Result<Vec<Vec<Option<Vec<BezPath>>>>, BadGlyph> {
+    let mut out: Vec<Vec<Option<Vec<BezPath>>>> = layers
+        .iter()
+        .map(|layer| vec![None; layer.shapes.len()])
         .collect();
-
-    let mut stroked: HashMap<&str, bool> = HashMap::new();
-    let mut visiting = HashSet::new();
-    let mut uses_stroke = |name: &str| -> bool {
-        // depth-first, iteratively: (glyph, whether its parts have been pushed)
-        let mut stack: Vec<(&str, bool)> = vec![(name, false)];
-        while let Some((name, expanded)) = stack.pop() {
-            let Some((name, glyph)) = font.glyphs.get_key_value(name) else {
-                continue;
-            };
-            let name = name.as_str();
-            if stroked.contains_key(name) {
-                continue;
-            }
-            let shapes = draws(glyph);
-            let parts = shapes
+    let stroked: BTreeSet<usize> = layers
+        .iter()
+        .flat_map(|layer| {
+            layer
+                .shapes
                 .iter()
-                .filter_map(|shape| match shape {
-                    Shape::Component(component) => Some(component.name.as_str()),
-                    Shape::Path(_) => None,
+                .enumerate()
+                .filter_map(|(index, shape)| {
+                    matches!(shape, Shape::Path(path) if path.attributes.stroke.is_some())
+                        .then_some(index)
                 })
-                .chain(split_into(color_glyphs, name).iter().map(SmolStr::as_str));
-            if !expanded {
-                // a component cycle is an error elsewhere; here it adds nothing
-                if !visiting.insert(name) {
-                    continue;
-                }
-                stack.push((name, true));
-                stack.extend(parts.map(|part| (part, false)));
-                continue;
-            }
-            let own = shapes
+        })
+        .collect();
+    for index in stroked {
+        let bad = |reason: String| {
+            BadGlyph::new(
+                glyph_name.clone(),
+                BadGlyphKind::FrontendSpecific(format!(
+                    "shape {index} is drawn with a path stroke that {reason}"
+                )),
+            )
+        };
+        // each source's copy of the path, as glyphs-stroke takes it
+        let mut paths = Vec::with_capacity(layers.len());
+        for layer in layers {
+            let Some(Shape::Path(path)) = layer.shapes.get(index) else {
+                return Err(bad(format!("isn't a path in layer {}", layer.layer_id)));
+            };
+            let Some(stroke) = path.attributes.stroke.as_ref() else {
+                return Err(bad(format!("layer {} doesn't have", layer.layer_id)));
+            };
+            let stroke = to_stroke(stroke).map_err(|e| bad(format!("can't be drawn: {e}")))?;
+            let nodes: Vec<glyphs_stroke::Node> = path
+                .nodes
                 .iter()
-                .any(|shape| matches!(shape, Shape::Path(path) if path.attributes.stroked));
-            let answer = own
-                || parts
-                    .into_iter()
-                    .any(|part| stroked.get(part) == Some(&true));
-            visiting.remove(name);
-            stroked.insert(name, answer);
+                .map(|node| {
+                    let kind = match node.node_type {
+                        NodeType::Line | NodeType::LineSmooth => glyphs_stroke::NodeKind::Line,
+                        NodeType::Curve | NodeType::CurveSmooth => glyphs_stroke::NodeKind::Curve,
+                        NodeType::QCurve | NodeType::QCurveSmooth => {
+                            glyphs_stroke::NodeKind::QCurve
+                        }
+                        NodeType::OffCurve => glyphs_stroke::NodeKind::OffCurve,
+                    };
+                    glyphs_stroke::Node::new(node.pt.x, node.pt.y, kind)
+                })
+                .collect();
+            paths.push((nodes, path.closed, stroke));
         }
-        stroked.get(name) == Some(&true)
-    };
+        let masters: Vec<_> = paths
+            .iter()
+            .map(|(nodes, closed, stroke)| glyphs_stroke::StrokedPath {
+                nodes,
+                closed: *closed,
+                stroke: *stroke,
+            })
+            .collect();
+        let outlines = glyphs_stroke::expand_compatible(&masters)
+            .map_err(|e| bad(format!("can't be expanded compatibly in every master: {e}")))?;
+        for (layer_out, outline) in out.iter_mut().zip(outlines) {
+            if let Some(slot) = layer_out.get_mut(index) {
+                *slot = Some(outline.iter().map(|c| ir::stroke_contour(c)).collect());
+            }
+        }
+    }
+    Ok(out)
+}
 
-    let in_order: HashSet<&str> = font.glyph_order.iter().map(SmolStr::as_str).collect();
-    let mut offenders = Vec::new();
-    let mut listed = HashSet::new();
-    for name in font.glyph_order.iter().chain(
-        font.glyphs
-            .keys()
-            .filter(|name| !in_order.contains(name.as_str())),
-    ) {
-        let name = name.as_str();
-        let Some(glyph) = font.glyphs.get(name) else {
+/// A path's stroke as `glyphs-stroke` draws it, or why it can't be drawn as
+/// Glyphs draws it.
+fn to_stroke(stroke: &glyphs_reader::PathStroke) -> Result<glyphs_stroke::Stroke, String> {
+    let Some(width) = stroke.width.map(OrderedFloat::into_inner) else {
+        return Err("has a height but no width".into());
+    };
+    let cap = |value: Option<OrderedFloat<f64>>| {
+        let value = value.map_or(0.0, OrderedFloat::into_inner);
+        if value.fract() != 0.0 {
+            return Err(format!("line cap {value}"));
+        }
+        Ok(value as i64)
+    };
+    let stroke = glyphs_stroke::Stroke {
+        width,
+        // as fontgit's engine reads it: no height, or none above zero, is the
+        // width
+        height: stroke
+            .height
+            .map(OrderedFloat::into_inner)
+            .filter(|h| *h > 0.0)
+            .unwrap_or(width),
+        cap_start: cap(stroke.line_cap_start)?,
+        cap_end: cap(stroke.line_cap_end)?,
+        position: stroke.position.map_or(0.0, OrderedFloat::into_inner),
+        fill: stroke.fill,
+    };
+    match stroke.unsupported() {
+        Some(reason) => Err(reason),
+        None => Ok(stroke),
+    }
+}
+
+/// Each stroked path of `layer` as fontir keeps it, so that a static instance
+/// can stroke its own centerline: its shape index, the index of its
+/// outline's first contour, how many contours the outline has, and the path
+/// and stroke, moved by `shift` as the layer's contours are.
+///
+/// `strokes` is the layer's outlines from [`expand_strokes`].
+pub(crate) fn stroke_sources(
+    layer: &Layer,
+    strokes: &[Option<Vec<BezPath>>],
+    shift: kurbo::Vec2,
+) -> Vec<(usize, usize, usize, ir::StrokeSource)> {
+    let mut out = Vec::new();
+    let mut contour = 0;
+    for (index, shape) in layer.shapes.iter().enumerate() {
+        let Shape::Path(path) = shape else {
             continue;
         };
-        if glyph.export && !split_off.contains(name) && listed.insert(name) && uses_stroke(name) {
-            offenders.push(name);
+        let outline = match strokes.get(index) {
+            Some(Some(outline)) => outline,
+            _ => {
+                contour += 1;
+                continue;
+            }
+        };
+        if let Some(Ok(stroke)) = path.attributes.stroke.as_ref().map(to_stroke) {
+            let nodes = path
+                .nodes
+                .iter()
+                .map(|node| ir::StrokeNode {
+                    x: node.pt.x - shift.x,
+                    y: node.pt.y - shift.y,
+                    kind: match node.node_type {
+                        NodeType::Line | NodeType::LineSmooth => ir::StrokeNodeKind::Line,
+                        NodeType::Curve | NodeType::CurveSmooth => ir::StrokeNodeKind::Curve,
+                        NodeType::QCurve | NodeType::QCurveSmooth => ir::StrokeNodeKind::QCurve,
+                        NodeType::OffCurve => ir::StrokeNodeKind::OffCurve,
+                    },
+                })
+                .collect();
+            let given = path.attributes.stroke.as_ref().and_then(|s| s.height);
+            out.push((
+                index,
+                contour,
+                outline.len(),
+                ir::StrokeSource {
+                    nodes,
+                    closed: path.closed,
+                    width: stroke.width,
+                    height: given.map(OrderedFloat::into_inner).filter(|h| *h > 0.0),
+                    position: stroke.position,
+                    cap_start: stroke.cap_start,
+                    cap_end: stroke.cap_end,
+                    fill: stroke.fill,
+                },
+            ));
         }
+        contour += outline.len();
     }
-    if offenders.is_empty() {
-        return Ok(());
-    }
-    let mut glyphs = offenders
-        .iter()
-        .take(LISTED_GLYPHS)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if offenders.len() > LISTED_GLYPHS {
-        glyphs.push_str(&format!(" and {} more", offenders.len() - LISTED_GLYPHS));
-    }
-    Err(Error::StrokedPaths {
-        count: offenders.len(),
-        glyphs,
-    })
+    out
 }
 
 /// A [Font] with some prework to convert to IR predone.
@@ -2338,102 +2406,125 @@ mod tests {
 }
 
 #[cfg(test)]
-mod stroked_paths {
+mod path_strokes {
     use super::*;
 
-    const STROKED: &str =
-        r#"{ attr = { strokeWidth = 60; }; closed = 0; nodes = ((100,300,l), (500,300,l)); }"#;
-
-    /// A one-master font with glyphs `stroked0`..`stroked{n}`, each drawing
-    /// a stroke, plus `composite`, which uses `stroked0`, and an instance
-    /// with `params`.
-    fn font(n: usize, params: &str) -> Font {
-        let glyphs: String = (0..n)
-            .map(|i| {
-                format!(
-                    "{{ glyphname = stroked{i}; layers = ({{ layerId = m01; width = 600; shapes = ({STROKED}); }}); }},"
-                )
-            })
-            .collect();
+    /// A font with masters `m01` (weight 400) and `m02` (700) whose glyph
+    /// `g` draws, in each master, the shapes given for it.
+    fn font(m01: &str, m02: &str) -> Font {
         Font::load_from_string(&format!(
             r#"{{
 .formatVersion = 3;
+axes = ({{ name = Weight; tag = wght; }});
 familyName = Test;
-fontMaster = ({{ id = m01; }});
-glyphs = ({glyphs}
-{{ glyphname = composite; layers = ({{ layerId = m01; width = 600; shapes = ({{ ref = stroked0; }}); }}); }}
+fontMaster = ({{ id = m01; axesValues = (400); }}, {{ id = m02; axesValues = (700); }});
+glyphs = (
+{{ glyphname = g; layers = (
+{{ layerId = m01; width = 600; shapes = ({m01}); }},
+{{ layerId = m02; width = 600; shapes = ({m02}); }}
+); }}
 );
-instances = ({{ name = Regular; customParameters = ({params}); }});
 unitsPerEm = 1000;
 }}"#
         ))
         .unwrap()
     }
 
+    fn stroke(attr: &str) -> String {
+        format!(
+            "{{ attr = {{ {attr} }}; closed = 0; nodes = ((100,300,l), (300,300,o), (400,400,o), (500,600,c)); }}"
+        )
+    }
+
+    fn expand(font: &Font, masters: &[&str]) -> Result<Vec<Vec<Option<Vec<BezPath>>>>, String> {
+        let glyph = &font.glyphs["g"];
+        let layers: Vec<&Layer> = masters
+            .iter()
+            .map(|id| glyph.layers.iter().find(|l| l.layer_id == *id).unwrap())
+            .collect();
+        expand_strokes(&"g".into(), &layers).map_err(|e| e.to_string())
+    }
+
     #[test]
-    fn a_long_list_is_cut_short() {
-        let error = refuse_stroked_paths(&font(12, ""), &Default::default())
-            .unwrap_err()
-            .to_string();
+    fn a_stroke_is_drawn_as_its_outline() {
+        let font = font(
+            &stroke("strokeWidth = 60; lineCapStart = 1; lineCapEnd = \"1\";"),
+            "",
+        );
+        let outlines = expand(&font, &["m01"]).unwrap();
+        let [Some(outline)] = outlines[0].as_slice() else {
+            panic!("{outlines:?}");
+        };
+        assert_eq!(outline.len(), 1);
+        let bbox = kurbo::Shape::bounding_box(&outline[0]);
+        // the round cap reaches 30 past the line's start
+        assert!((bbox.x0 - 70.0).abs() < 0.5, "{bbox:?}");
+        assert!(kurbo::Shape::area(&outline[0]) > 0.0, "counter-clockwise");
+    }
+
+    #[test]
+    fn masters_of_a_stroke_come_out_compatible() {
+        let font = font(
+            &stroke("strokeWidth = 20; strokeHeight = 40;"),
+            &stroke("strokeWidth = 90; strokeHeight = 300;"),
+        );
+        let alone = |m: &str| expand(&font, &[m]).unwrap()[0][0].clone().unwrap();
+        let elements =
+            |paths: &[BezPath]| paths.iter().map(|p| p.elements().len()).collect::<Vec<_>>();
+        assert_ne!(elements(&alone("m01")), elements(&alone("m02")));
+        let together = expand(&font, &["m01", "m02"]).unwrap();
+        let (a, b) = (
+            together[0][0].clone().unwrap(),
+            together[1][0].clone().unwrap(),
+        );
+        assert_eq!(elements(&a), elements(&b));
+    }
+
+    #[test]
+    fn a_cap_glyphs_does_not_have_is_an_error() {
+        let font = font(&stroke("strokeWidth = 60; lineCapEnd = 7;"), "");
         assert_eq!(
-            error,
-            "13 glyphs are drawn with path strokes, which fontc can't expand yet: stroked0, \
-             stroked1, stroked2, stroked3, stroked4, stroked5, stroked6, stroked7, stroked8, \
-             stroked9 and 3 more"
+            expand(&font, &["m01"]).unwrap_err(),
+            "Invalid source glyph 'g': 'shape 0 is drawn with a path stroke that can't be \
+             drawn: line cap 7 at its end (Glyphs has 0 to 4)'"
         );
     }
 
     #[test]
-    fn one_glyph_is_one_glyph() {
-        let mut font = font(1, "");
-        font.glyphs.get_mut("composite").unwrap().export = false;
-        let error = refuse_stroked_paths(&font, &Default::default())
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            error,
-            "1 glyph is drawn with path strokes, which fontc can't expand yet: stroked0"
+    fn a_height_without_a_width_is_an_error() {
+        let font = font(&stroke("strokeHeight = 60;"), "");
+        let error = expand(&font, &["m01"]).unwrap_err();
+        assert!(
+            error.ends_with("can't be drawn: has a height but no width'"),
+            "{error}"
         );
     }
 
     #[test]
-    fn a_glyph_an_instance_removes_does_not_count() {
-        let mut font = font(
-            1,
-            r#"{ name = "Remove Glyphs"; value = ("stroked0", "composite"); }"#,
+    fn masters_whose_caps_differ_are_an_error() {
+        let font = font(
+            &stroke("strokeWidth = 60; lineCapStart = 1;"),
+            &stroke("strokeWidth = 60; lineCapStart = 3;"),
         );
-        assert!(refuse_stroked_paths(&font, &Default::default()).is_err());
-        font.apply_instance_parameters(0);
-        assert!(refuse_stroked_paths(&font, &Default::default()).is_ok());
+        let error = expand(&font, &["m01", "m02"]).unwrap_err();
+        assert!(
+            error.ends_with(
+                "can't be expanded compatibly in every master: its masters' start caps differ'"
+            ),
+            "{error}"
+        );
     }
 
     #[test]
-    fn a_component_brings_its_stroke_along() {
-        // the stroked glyph doesn't export, but the composite using it does
-        let mut font = font(1, "");
-        font.glyphs.get_mut("stroked0").unwrap().export = false;
-        let error = refuse_stroked_paths(&font, &Default::default())
-            .unwrap_err()
-            .to_string();
-        assert!(error.ends_with("expand yet: composite"), "{error}");
-    }
-
-    #[test]
-    fn a_color_layer_is_its_glyphs_not_a_glyph_of_its_own() {
-        // as split_color_glyphs leaves a glyph whose color layer strokes:
-        // `composite` draws nothing itself, and `stroked0` stands in for the
-        // glyph its color layer became
-        let mut font = font(1, "");
-        let color_glyphs = IndexMap::from([("composite".into(), vec!["stroked0".into()])]);
-        font.glyphs.get_mut("composite").unwrap().layers[0]
-            .shapes
-            .clear();
-        let error = refuse_stroked_paths(&font, &color_glyphs)
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            error,
-            "1 glyph is drawn with path strokes, which fontc can't expand yet: composite"
+    fn a_stroke_in_one_master_only_is_an_error() {
+        let font = font(
+            &stroke("strokeWidth = 60;"),
+            "{ closed = 0; nodes = ((100,300,l), (300,300,o), (400,400,o), (500,600,c)); }",
+        );
+        let error = expand(&font, &["m01", "m02"]).unwrap_err();
+        assert!(
+            error.ends_with("is drawn with a path stroke that layer m02 doesn't have'"),
+            "{error}"
         );
     }
 }

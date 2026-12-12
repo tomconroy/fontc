@@ -14,6 +14,7 @@ categories = ["text-processing", "parsing", "graphics"]
 fontdrasil = { version = "2.0.0", path = "../fontdrasil" }
 fontir = { version = "2.0.0", path = "../fontir" }
 glyphs-reader = { version = "2.0.0", path = "../glyphs-reader" }
+glyphs-stroke = { version = "0.1.0", path = "../glyphs-stroke" }
 
 smol_str.workspace = true
 log.workspace = true

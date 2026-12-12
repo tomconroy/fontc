@@ -1814,6 +1814,129 @@ pub struct Glyph {
     has_overflowing_2x2_transforms: bool,
     #[serde(default)]
     lowering: GlyphLowering,
+    /// The paths whose contours are a stroke's outline, see [`StrokedPath`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    strokes: Vec<StrokedPath>,
+}
+
+/// A path drawn with a stroke (a Glyphs path stroke), whose outline is
+/// contours of every source of its glyph.
+///
+/// Kept so that a static instance strokes its own centerline, as Glyphs
+/// exports one, rather than interpolating the sources' outlines: the sources'
+/// outlines are expanded compatibly so that a variable font interpolates, but
+/// a static instance between them is the stroke of the interpolated centerline
+/// at the interpolated width, and one on a source is that source's path
+/// stroked alone. See [`crate::instance::pin_glyph`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct StrokedPath {
+    /// The index of the outline's first contour, the same in every source.
+    pub first_contour: usize,
+    /// How many contours the outline has, the same in every source.
+    pub contours: usize,
+    /// Each source's path and stroke, keyed like the glyph's sources.
+    pub sources: HashMap<NormalizedLocation, StrokeSource>,
+}
+
+/// One source's stroked path: the centerline and how it is stroked.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct StrokeSource {
+    /// The centerline's nodes, as the source lists them.
+    pub nodes: Vec<StrokeNode>,
+    pub closed: bool,
+    pub width: f64,
+    /// The stroke's height, when the source gives one; otherwise the width.
+    ///
+    /// An instance interpolates a height only when every source gives one,
+    /// as Glyphs does: a height that some source leaves out is left out of
+    /// the instance, which then takes its width.
+    pub height: Option<f64>,
+    /// `strokePos`, -1 to 1.
+    pub position: f64,
+    pub cap_start: i64,
+    pub cap_end: i64,
+    pub fill: bool,
+}
+
+/// A centerline node.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct StrokeNode {
+    pub x: f64,
+    pub y: f64,
+    pub kind: StrokeNodeKind,
+}
+
+/// A centerline node's type.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrokeNodeKind {
+    Line,
+    Curve,
+    QCurve,
+    OffCurve,
+}
+
+impl StrokeSource {
+    /// The outline of this stroke, as closed contours.
+    pub fn outline(&self) -> Vec<BezPath> {
+        let nodes: Vec<glyphs_stroke::Node> = self
+            .nodes
+            .iter()
+            .map(|n| {
+                let kind = match n.kind {
+                    StrokeNodeKind::Line => glyphs_stroke::NodeKind::Line,
+                    StrokeNodeKind::Curve => glyphs_stroke::NodeKind::Curve,
+                    StrokeNodeKind::QCurve => glyphs_stroke::NodeKind::QCurve,
+                    StrokeNodeKind::OffCurve => glyphs_stroke::NodeKind::OffCurve,
+                };
+                glyphs_stroke::Node::new(n.x, n.y, kind)
+            })
+            .collect();
+        glyphs_stroke::expand(&nodes, self.closed, &self.stroke())
+            .iter()
+            .map(|c| stroke_contour(c))
+            .collect()
+    }
+
+    /// The stroke as `glyphs-stroke` takes it.
+    pub fn stroke(&self) -> glyphs_stroke::Stroke {
+        glyphs_stroke::Stroke {
+            width: self.width,
+            height: self.height.unwrap_or(self.width),
+            cap_start: self.cap_start,
+            cap_end: self.cap_end,
+            position: self.position,
+            fill: self.fill,
+        }
+    }
+}
+
+/// A closed contour of `glyphs-stroke` segments as a [`BezPath`].
+///
+/// The closing line is left implicit and a closing curve ends exactly on the
+/// start, so that every source of a compatible outline has the same elements
+/// whatever the rounding of its last point.
+pub fn stroke_contour(contour: &[glyphs_stroke::Segment]) -> BezPath {
+    let mut path = BezPath::new();
+    let Some(first) = contour.first() else {
+        return path;
+    };
+    let start = first.start();
+    path.move_to(start);
+    let last = contour.len() - 1;
+    for (i, seg) in contour.iter().enumerate() {
+        match *seg {
+            glyphs_stroke::Segment::Line(_, b) => {
+                if i != last {
+                    path.line_to(b);
+                }
+            }
+            glyphs_stroke::Segment::Cubic(_, c1, c2, b) => {
+                path.curve_to(c1, c2, if i == last { start } else { b });
+            }
+        }
+    }
+    path.close_path();
+    path
 }
 
 /// How a glyph lowers to the binary. Assigned at the end of glyph order
@@ -1923,7 +2046,17 @@ impl Glyph {
             has_consistent_2x2_transforms,
             has_overflowing_2x2_transforms,
             lowering: GlyphLowering::default(),
+            strokes: Vec::new(),
         })
+    }
+
+    /// The paths whose contours are a stroke's outline.
+    pub fn strokes(&self) -> &[StrokedPath] {
+        &self.strokes
+    }
+
+    pub fn set_strokes(&mut self, strokes: Vec<StrokedPath>) {
+        self.strokes = strokes;
     }
 
     pub fn axes(&self) -> &Axes {
@@ -2066,6 +2199,9 @@ pub struct GlyphBuilder {
     pub sources: HashMap<NormalizedLocation, GlyphInstance>,
     #[serde(default, skip_serializing_if = "Axes::is_empty")]
     pub axes: Axes, // Glyph-local axes for variable components.
+    /// The paths whose contours are a stroke's outline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strokes: Vec<StrokedPath>,
 }
 
 impl GlyphBuilder {
@@ -2077,6 +2213,7 @@ impl GlyphBuilder {
             codepoints: HashSet::new(),
             sources: HashMap::new(),
             axes: Axes::default(),
+            strokes: Vec::new(),
         }
     }
 
@@ -2110,6 +2247,7 @@ impl GlyphBuilder {
         )?;
         glyph.axes = self.axes;
         glyph.skip_anchor_propagation = self.skip_anchor_propagation;
+        glyph.strokes = self.strokes;
         Ok(glyph)
     }
 }
@@ -2123,6 +2261,7 @@ impl From<Glyph> for GlyphBuilder {
             codepoints: value.codepoints,
             sources: value.sources,
             axes: value.axes,
+            strokes: value.strokes,
         }
     }
 }

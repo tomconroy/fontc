@@ -12,6 +12,7 @@ categories = ["text-processing", "parsing", "graphics"]
 
 [dependencies]
 fontdrasil = { version = "2.0.0", path = "../fontdrasil" }
+glyphs-stroke = { version = "0.1.0", path = "../glyphs-stroke" }
 
 bitflags.workspace = true
 serde.workspace = true

@@ -1,0 +1,218 @@
+{
+.appVersion = "3260";
+.formatVersion = 3;
+familyName = FillProbe;
+fontMaster = (
+{
+id = m01;
+name = Regular;
+}
+);
+glyphs = (
+{
+glyphname = ccwpos0;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+fill = 1;
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(800,666,o),
+(666,800,o),
+(500,800,c),
+(334,800,o),
+(200,666,o),
+(200,500,c),
+(200,334,o),
+(334,200,o),
+(500,200,c),
+(666,200,o),
+(800,334,o),
+(800,500,c)
+);
+}
+);
+width = 1000;
+}
+);
+unicode = 65;
+},
+{
+glyphname = ccwpos1;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+fill = 1;
+strokePos = 1;
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(800,666,o),
+(666,800,o),
+(500,800,c),
+(334,800,o),
+(200,666,o),
+(200,500,c),
+(200,334,o),
+(334,200,o),
+(500,200,c),
+(666,200,o),
+(800,334,o),
+(800,500,c)
+);
+}
+);
+width = 1000;
+}
+);
+unicode = 66;
+},
+{
+glyphname = ccwposm1;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+fill = 1;
+strokePos = -1;
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(800,666,o),
+(666,800,o),
+(500,800,c),
+(334,800,o),
+(200,666,o),
+(200,500,c),
+(200,334,o),
+(334,200,o),
+(500,200,c),
+(666,200,o),
+(800,334,o),
+(800,500,c)
+);
+}
+);
+width = 1000;
+}
+);
+unicode = 67;
+},
+{
+glyphname = cwpos0;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+fill = 1;
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(800,334,o),
+(666,200,o),
+(500,200,c),
+(334,200,o),
+(200,334,o),
+(200,500,c),
+(200,666,o),
+(334,800,o),
+(500,800,c),
+(666,800,o),
+(800,666,o),
+(800,500,c)
+);
+}
+);
+width = 1000;
+}
+);
+unicode = 68;
+},
+{
+glyphname = cwpos1;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+fill = 1;
+strokePos = 1;
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(800,334,o),
+(666,200,o),
+(500,200,c),
+(334,200,o),
+(200,334,o),
+(200,500,c),
+(200,666,o),
+(334,800,o),
+(500,800,c),
+(666,800,o),
+(800,666,o),
+(800,500,c)
+);
+}
+);
+width = 1000;
+}
+);
+unicode = 69;
+},
+{
+glyphname = cwposm1;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+fill = 1;
+strokePos = -1;
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(800,334,o),
+(666,200,o),
+(500,200,c),
+(334,200,o),
+(200,334,o),
+(200,500,c),
+(200,666,o),
+(334,800,o),
+(500,800,c),
+(666,800,o),
+(800,666,o),
+(800,500,c)
+);
+}
+);
+width = 1000;
+}
+);
+unicode = 70;
+}
+);
+unitsPerEm = 1000;
+versionMajor = 1;
+versionMinor = 0;
+}

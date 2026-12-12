@@ -1,0 +1,1783 @@
+{
+.appVersion = "3260";
+.formatVersion = 3;
+familyName = StrokeProbe;
+fontMaster = (
+{
+id = m01;
+metricValues = (
+{
+pos = 800;
+},
+{
+pos = 700;
+},
+{},
+{
+pos = -200;
+}
+);
+name = Regular;
+}
+);
+glyphs = (
+{
+glyphname = hbar;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 0;
+lineCapStart = 0;
+strokeHeight = 300;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+500,
+l
+),
+(
+900,
+500,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = vbar;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 0;
+lineCapStart = 0;
+strokeHeight = 300;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = diag;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 0;
+lineCapStart = 0;
+strokeHeight = 300;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+100,
+l
+),
+(
+900,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = hbarnoh;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 0;
+lineCapStart = 0;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+500,
+l
+),
+(
+900,
+500,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = vbarnoh;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 0;
+lineCapStart = 0;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = capnone;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+strokeWidth = 200;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = cap0;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 0;
+lineCapStart = 0;
+strokeWidth = 200;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = cap1;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 1;
+lineCapStart = 1;
+strokeWidth = 200;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = cap2;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 2;
+lineCapStart = 2;
+strokeWidth = 200;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = cap3;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 3;
+lineCapStart = 3;
+strokeWidth = 200;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = cap4;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 4;
+lineCapStart = 4;
+strokeWidth = 200;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = capmix;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 2;
+lineCapStart = 1;
+strokeWidth = 200;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = hcap1wh;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 1;
+lineCapStart = 1;
+strokeHeight = 300;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+500,
+l
+),
+(
+900,
+500,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = vcap1wh;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 1;
+lineCapStart = 1;
+strokeHeight = 300;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = dcap1wh;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 1;
+lineCapStart = 1;
+strokeHeight = 300;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+100,
+l
+),
+(
+900,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = dcap1;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 1;
+lineCapStart = 1;
+strokeWidth = 200;
+};
+closed = 0;
+nodes = (
+(
+100,
+100,
+l
+),
+(
+900,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = dcap2;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 2;
+lineCapStart = 2;
+strokeWidth = 200;
+};
+closed = 0;
+nodes = (
+(
+100,
+100,
+l
+),
+(
+900,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = dcap3;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 3;
+lineCapStart = 3;
+strokeWidth = 200;
+};
+closed = 0;
+nodes = (
+(
+100,
+100,
+l
+),
+(
+900,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = dcap4;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 4;
+lineCapStart = 4;
+strokeWidth = 200;
+};
+closed = 0;
+nodes = (
+(
+100,
+100,
+l
+),
+(
+900,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = hcap3wh;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 3;
+lineCapStart = 3;
+strokeHeight = 300;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+500,
+l
+),
+(
+900,
+500,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = hcap4;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 4;
+lineCapStart = 4;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+500,
+l
+),
+(
+900,
+500,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = d30cap4;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 4;
+lineCapStart = 4;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+300,
+l
+),
+(
+793,
+700,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = vcap2w100;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 2;
+lineCapStart = 2;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = vcap2w400;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 2;
+lineCapStart = 2;
+strokeWidth = 400;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = arc;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 0;
+lineCapStart = 0;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+500,
+l
+),
+(
+100,
+721,
+o
+),
+(
+279,
+900,
+o
+),
+(
+500,
+900,
+c
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = arcwh;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 0;
+lineCapStart = 0;
+strokeHeight = 300;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+500,
+l
+),
+(
+100,
+721,
+o
+),
+(
+279,
+900,
+o
+),
+(
+500,
+900,
+c
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = scurve;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 0;
+lineCapStart = 0;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+100,
+l
+),
+(
+100,
+600,
+o
+),
+(
+900,
+400,
+o
+),
+(
+900,
+900,
+c
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = scurvewh;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 1;
+lineCapStart = 1;
+strokeHeight = 144;
+strokeWidth = 152;
+};
+closed = 0;
+nodes = (
+(
+100,
+100,
+l
+),
+(
+100,
+600,
+o
+),
+(
+900,
+400,
+o
+),
+(
+900,
+900,
+c
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = corner;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 0;
+lineCapStart = 0;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+100,
+l
+),
+(
+500,
+900,
+l
+),
+(
+900,
+100,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = sharp;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 0;
+lineCapStart = 0;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+100,
+l
+),
+(
+500,
+900,
+l
+),
+(
+560,
+100,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = curvecorner;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 1;
+lineCapStart = 1;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+100,
+l
+),
+(
+100,
+600,
+o
+),
+(
+300,
+900,
+o
+),
+(
+600,
+900,
+c
+),
+(
+900,
+300,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = sq;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(
+200,
+200,
+l
+),
+(
+800,
+200,
+l
+),
+(
+800,
+800,
+l
+),
+(
+200,
+800,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = sqpos1;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+strokePos = 1;
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(
+200,
+200,
+l
+),
+(
+800,
+200,
+l
+),
+(
+800,
+800,
+l
+),
+(
+200,
+800,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = sqposm1;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+strokePos = -1;
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(
+200,
+200,
+l
+),
+(
+800,
+200,
+l
+),
+(
+800,
+800,
+l
+),
+(
+200,
+800,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = sqcwpos1;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+strokePos = 1;
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(
+200,
+800,
+l
+),
+(
+800,
+800,
+l
+),
+(
+800,
+200,
+l
+),
+(
+200,
+200,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = sqfill;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+fill = 1;
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(
+200,
+200,
+l
+),
+(
+800,
+200,
+l
+),
+(
+800,
+800,
+l
+),
+(
+200,
+800,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = sqwh;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+strokeHeight = 300;
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(
+200,
+200,
+l
+),
+(
+800,
+200,
+l
+),
+(
+800,
+800,
+l
+),
+(
+200,
+800,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = circle;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+strokeHeight = 144;
+strokeWidth = 152;
+};
+closed = 1;
+nodes = (
+(
+900,
+721,
+o
+),
+(
+721,
+900,
+o
+),
+(
+500,
+900,
+cs
+),
+(
+279,
+900,
+o
+),
+(
+100,
+721,
+o
+),
+(
+100,
+500,
+cs
+),
+(
+100,
+279,
+o
+),
+(
+279,
+100,
+o
+),
+(
+500,
+100,
+cs
+),
+(
+721,
+100,
+o
+),
+(
+900,
+279,
+o
+),
+(
+900,
+500,
+cs
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = circlepos1;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+strokeHeight = 144;
+strokePos = 1;
+strokeWidth = 152;
+};
+closed = 1;
+nodes = (
+(
+900,
+721,
+o
+),
+(
+721,
+900,
+o
+),
+(
+500,
+900,
+cs
+),
+(
+279,
+900,
+o
+),
+(
+100,
+721,
+o
+),
+(
+100,
+500,
+cs
+),
+(
+100,
+279,
+o
+),
+(
+279,
+100,
+o
+),
+(
+500,
+100,
+cs
+),
+(
+721,
+100,
+o
+),
+(
+900,
+279,
+o
+),
+(
+900,
+500,
+cs
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = circlefill;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+fill = 1;
+strokeHeight = 144;
+strokeWidth = 152;
+};
+closed = 1;
+nodes = (
+(
+900,
+721,
+o
+),
+(
+721,
+900,
+o
+),
+(
+500,
+900,
+cs
+),
+(
+279,
+900,
+o
+),
+(
+100,
+721,
+o
+),
+(
+100,
+500,
+cs
+),
+(
+100,
+279,
+o
+),
+(
+279,
+100,
+o
+),
+(
+500,
+100,
+cs
+),
+(
+721,
+100,
+o
+),
+(
+900,
+279,
+o
+),
+(
+900,
+500,
+cs
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = figure8;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+strokeWidth = 100;
+};
+closed = 1;
+nodes = (
+(
+700,
+600,
+o
+),
+(
+800,
+700,
+o
+),
+(
+800,
+800,
+cs
+),
+(
+800,
+950,
+o
+),
+(
+200,
+950,
+o
+),
+(
+200,
+800,
+cs
+),
+(
+200,
+700,
+o
+),
+(
+300,
+600,
+o
+),
+(
+500,
+500,
+cs
+),
+(
+700,
+400,
+o
+),
+(
+800,
+300,
+o
+),
+(
+800,
+200,
+cs
+),
+(
+800,
+50,
+o
+),
+(
+200,
+50,
+o
+),
+(
+200,
+200,
+cs
+),
+(
+200,
+300,
+o
+),
+(
+300,
+400,
+o
+),
+(
+500,
+500,
+cs
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = sqplain;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+closed = 1;
+nodes = (
+(
+200,
+200,
+l
+),
+(
+800,
+200,
+l
+),
+(
+800,
+800,
+l
+),
+(
+200,
+800,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = openplain;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = cross;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+attr = {
+lineCapEnd = 1;
+lineCapStart = 1;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+500,
+100,
+l
+),
+(
+500,
+900,
+l
+)
+);
+},
+{
+attr = {
+lineCapEnd = 1;
+lineCapStart = 1;
+strokeWidth = 100;
+};
+closed = 0;
+nodes = (
+(
+100,
+500,
+l
+),
+(
+900,
+500,
+l
+)
+);
+}
+);
+width = 1000;
+}
+);
+}
+);
+instances = (
+{
+name = Regular;
+}
+);
+metrics = (
+{
+type = ascender;
+},
+{
+type = "cap height";
+},
+{
+type = baseline;
+},
+{
+type = descender;
+}
+);
+unitsPerEm = 1000;
+versionMajor = 1;
+versionMinor = 0;
+}

@@ -53,6 +53,7 @@ members = [
     "fontir",
     "glyphs-reader",
     "glyphs-reader/ascii_plist_derive",
+    "glyphs-stroke",
     "glyphs2fontir",
     "fontra2fontir",
     "ufo2fontir",

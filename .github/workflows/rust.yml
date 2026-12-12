@@ -135,6 +135,9 @@ jobs:
       - name: cargo test glyphs2fontir
         run: cargo test --locked -p glyphs2fontir --all-targets --all-features
 
+      - name: cargo test glyphs-stroke
+        run: cargo test --locked -p glyphs-stroke --all-targets --all-features
+
       - name: cargo test ufo2fontir
         run: cargo test --locked -p ufo2fontir --all-targets --all-features
 
