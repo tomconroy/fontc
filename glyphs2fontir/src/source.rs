@@ -34,7 +34,7 @@ use glyphs_reader::{
     glyphdata::{Category, GlyphData, Subcategory},
 };
 use indexmap::IndexMap;
-use kurbo::Affine;
+use kurbo::{Affine, BezPath};
 use ordered_float::OrderedFloat;
 use smol_str::{SmolStr, format_smolstr};
 use write_fonts::{
@@ -49,7 +49,7 @@ use write_fonts::{
 
 use crate::stat::to_stat_axes;
 use crate::toir::{
-    FontInfo, design_location, instance_family_name, instance_full_name, refuse_stroked_paths,
+    FontInfo, design_location, expand_strokes, instance_family_name, instance_full_name,
     static_instances, to_ir_color, to_ir_contours_and_components, to_ir_features, to_ir_paint,
 };
 
@@ -882,8 +882,6 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
     fn exec(&self, context: &Context) -> Result<(), Error> {
         let font_info = self.0.font_info.as_ref();
         let font = &font_info.font;
-        // the first work to run, so the build fails before anything is made
-        refuse_stroked_paths(font, &font_info.color_glyphs)?;
         debug!(
             "Static metadata for {}",
             font.get_default_name("familyNames")
@@ -2497,14 +2495,58 @@ impl Work<Context, WorkId, Error> for GlyphIrWork {
                 .collect()
         };
 
+        // A bracket glyph reuses the base layer of each master it has no
+        // bracket layer for. See "Switching Only One Master" at
+        // https://glyphsapp.com/tutorials/alternating-glyph-shapes.
+        //
+        // - see also https://github.com/googlefonts/glyphsLib/blob/c4db6b981d5/Lib/glyphsLib/builder/bracket_layers.py#L78
+        let mut fill_ins: Vec<&Layer> = Vec::new();
+        if self.is_bracket_glyph() {
+            let seen: HashSet<&str> = layers.iter().map(|l| l.master_id()).collect();
+            for missing_master_id in font
+                .masters
+                .iter()
+                .map(|m| m.id.as_str())
+                .filter(|id| !seen.contains(id))
+            {
+                // we use ids instead of locations because in glyphs2 you can
+                // have the funny default axes in the instances
+                if let Some(layer) = glyph
+                    .layers
+                    .iter()
+                    .find(|l| l.master_id() == missing_master_id)
+                {
+                    fill_ins.push(layer);
+                }
+            }
+        }
+
+        // The outlines of the layers' path strokes, all the glyph's sources
+        // expanded together so they interpolate.
+        let sources: Vec<&Layer> = layers.iter().chain(fill_ins.iter()).copied().collect();
+        let strokes = match expand_strokes(&self.glyph_name, &sources) {
+            Ok(strokes) => strokes,
+            // as for any bad outline (see process_layer), fontmake only draws
+            // a non-exporting glyph if something uses it as a component
+            Err(e) if !glyph.export && !font.is_used_as_component(&glyph.name) => {
+                log::warn!("Ignoring path strokes of non-exporting glyph: {e}");
+                vec![Vec::new(); sources.len()]
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let (strokes, fill_in_strokes) = strokes.split_at(layers.len());
+
         // Glyphs have layers that match up with masters, and masters have locations
         let mut axis_positions: HashMap<Tag, HashSet<NormalizedCoord>> = HashMap::new();
-        let mut seen_master_ids = HashSet::new();
-        for layer in layers.iter() {
-            seen_master_ids.insert(layer.master_id());
-
-            let (location, instance) =
-                process_layer(glyph, layer, font_info, &global_metrics, erase_open_corners)?;
+        for (layer, strokes) in layers.iter().zip(strokes) {
+            let (location, instance) = process_layer(
+                glyph,
+                layer,
+                strokes,
+                font_info,
+                &global_metrics,
+                erase_open_corners,
+            )?;
 
             for (tag, coord) in location.iter() {
                 axis_positions.entry(*tag).or_default().insert(*coord);
@@ -2551,57 +2593,38 @@ impl Work<Context, WorkId, Error> for GlyphIrWork {
             }
         }
 
-        // special logic, if this was a bracket layer:
-        if self.is_bracket_glyph() {
-            // If any master locations don't have a bracket layer, reuse the
-            // base layer for that location. See "Switching Only One Master" at
-            // https://glyphsapp.com/tutorials/alternating-glyph-shapes.
-            //
-            // - see also https://github.com/googlefonts/glyphsLib/blob/c4db6b981d5/Lib/glyphsLib/builder/bracket_layers.py#L78
-
-            for missing_master_id in font
-                .masters
-                .iter()
-                .map(|m| m.id.as_str())
-                .filter(|id| !seen_master_ids.contains(id))
-            {
-                // we use ids instead of locations because in glyphs2 you can
-                // have the funny default axes in the instances
-                if let Some(layer) = glyph
-                    .layers
-                    .iter()
-                    .find(|l| l.master_id() == missing_master_id)
-                {
-                    let (loc, instance) = process_layer(
-                        glyph,
-                        layer,
-                        font_info,
-                        &global_metrics,
-                        erase_open_corners,
-                    )?;
-                    ir_glyph.try_add_source(&loc, instance)?;
-                    for (tag, coord) in loc.iter() {
-                        axis_positions.entry(*tag).or_default().insert(*coord);
+        // special logic, if this was a bracket layer: the masters it has no
+        // bracket layer for
+        for (layer, strokes) in fill_ins.iter().zip(fill_in_strokes) {
+            let (loc, instance) = process_layer(
+                glyph,
+                layer,
+                strokes,
+                font_info,
+                &global_metrics,
+                erase_open_corners,
+            )?;
+            ir_glyph.try_add_source(&loc, instance)?;
+            for (tag, coord) in loc.iter() {
+                axis_positions.entry(*tag).or_default().insert(*coord);
+            }
+            // See comment above about handling non-exporting glyphs
+            let origin = layer_origin_shift(layer);
+            for anchor in layer.anchors.iter() {
+                if anchor.name == GLYPHS_ORIGIN_ANCHOR {
+                    continue;
+                }
+                let pos = anchor.pos - origin;
+                if let Err(e) = ir_anchors.add(anchor.name.clone(), loc.clone(), pos) {
+                    if glyph.export {
+                        return Err(e.into());
                     }
-                    // See comment above about handling non-exporting glyphs
-                    let origin = layer_origin_shift(layer);
-                    for anchor in layer.anchors.iter() {
-                        if anchor.name == GLYPHS_ORIGIN_ANCHOR {
-                            continue;
-                        }
-                        let pos = anchor.pos - origin;
-                        if let Err(e) = ir_anchors.add(anchor.name.clone(), loc.clone(), pos) {
-                            if glyph.export {
-                                return Err(e.into());
-                            }
-                            log::debug!(
-                                "Skipping invalid anchor '{}' on non-exporting glyph '{}': {}",
-                                anchor.name,
-                                glyph.name,
-                                e
-                            );
-                        }
-                    }
+                    log::debug!(
+                        "Skipping invalid anchor '{}' on non-exporting glyph '{}': {}",
+                        anchor.name,
+                        glyph.name,
+                        e
+                    );
                 }
             }
         }
@@ -2670,9 +2693,12 @@ fn layer_origin_shift(layer: &Layer) -> kurbo::Vec2 {
     layer_origin(layer).map(|p| p.to_vec2()).unwrap_or_default()
 }
 
+/// `strokes` are the outlines of the layer's path strokes, by shape index
+/// (see [`expand_strokes`]).
 fn process_layer(
     glyph: &glyphs_reader::Glyph,
     instance: &Layer,
+    strokes: &[Option<Vec<BezPath>>],
     font_info: &FontInfo,
     global_metrics: &GlobalMetrics,
     erase_open_corners: bool,
@@ -2744,6 +2770,7 @@ fn process_layer(
     let (mut contours, mut components) = match to_ir_contours_and_components(
         glyph.name.clone().into(),
         &instance.shapes,
+        strokes,
         erase_open_corners && !instance.open_corners_erased,
     ) {
         Ok(result) => result,

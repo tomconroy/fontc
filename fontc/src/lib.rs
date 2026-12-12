@@ -10889,12 +10889,22 @@ mod tests {
     // "endash". "_stroke.unused", stroked, is used by nothing and doesn't
     // export; "emdash" is an open path without a stroke.
 
+    /// A glyph's bounding box in glyf, as (xMin, yMin, xMax, yMax).
+    fn glyf_bounds(result: &TestCompile, name: &str) -> (i16, i16, i16, i16) {
+        let glyphs = result.glyphs();
+        let glyphs = glyphs.read();
+        let glyph = glyphs[result.get_glyph_index(name).unwrap() as usize]
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name} is blank"));
+        (glyph.x_min(), glyph.y_min(), glyph.x_max(), glyph.y_max())
+    }
+
     #[rstest]
     #[case(None)]
     #[case(Some("Shantell Single Strokes Display"))]
     // its Remove Glyphs takes out only lowercase
     #[case(Some("Shantell Single Caps Regular"))]
-    fn path_strokes_fail_the_build_naming_the_glyphs(#[case] instance: Option<&str>) {
+    fn path_strokes_are_drawn_as_glyphs_exports_them(#[case] instance: Option<&str>) {
         let mut result = TestCompile::new_with_source_options(
             "glyphs3/SingleMasterStrokes.glyphspackage",
             &SourceOptions {
@@ -10903,11 +10913,207 @@ mod tests {
             },
             |options| options,
         );
+        result.run();
+        // the bounds of Glyphs 3.5's own export, which draws each with a
+        // round-capped 60-unit stroke
+        for (name, bounds) in [
+            ("hyphen", (50, 270, 450, 330)),
+            ("endash", (30, 250, 470, 310)),
+            ("underscore", (30, -126, 470, -66)),
+        ] {
+            let got = glyf_bounds(&result, name);
+            let off = [
+                got.0 - bounds.0,
+                got.1 - bounds.1,
+                got.2 - bounds.2,
+                got.3 - bounds.3,
+            ];
+            assert!(
+                off.iter().all(|d| d.abs() <= 1),
+                "{name}: {got:?}, Glyphs exports {bounds:?}"
+            );
+        }
+    }
+
+    // glyphs3/StrokeProbe/ isolates one stroke rule per glyph, with Glyphs
+    // 3.5's own export of it (see its README).
+
+    type Polyline = Vec<kurbo::Point>;
+
+    fn flatten(paths: &[kurbo::BezPath]) -> Vec<Polyline> {
+        paths
+            .iter()
+            .map(|path| {
+                let mut line = Vec::new();
+                kurbo::flatten(path, 0.05, |el| match el {
+                    kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => line.push(p),
+                    _ => (),
+                });
+                line
+            })
+            .collect()
+    }
+
+    /// The furthest any point of `a`'s outline lies from `b`'s.
+    fn directed(a: &[Polyline], b: &[Polyline]) -> f64 {
+        let nearest = |p: kurbo::Point| {
+            b.iter()
+                .flat_map(|c| {
+                    (0..c.len()).map(move |j| {
+                        kurbo::ParamCurveNearest::nearest(
+                            &kurbo::Line::new(c[j], c[(j + 1) % c.len()]),
+                            p,
+                            1e-6,
+                        )
+                        .distance_sq
+                        .sqrt()
+                    })
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        a.iter()
+            .flat_map(|c| (0..c.len()).map(move |i| (c[i], c[(i + 1) % c.len()])))
+            .flat_map(|(p, q)| (0..4).map(move |k| p.lerp(q, k as f64 / 4.0)))
+            .map(nearest)
+            .fold(0.0, f64::max)
+    }
+
+    /// Glyphs' export, as the fixture's JSON dump of its charstrings.
+    fn stroke_probe_truth() -> BTreeMap<String, Vec<kurbo::BezPath>> {
+        let raw = fs::read_to_string(
+            testdata_dir().join("glyphs3/StrokeProbe/StrokeProbe-Glyphs35.outlines.json"),
+        )
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let pt = |v: &serde_json::Value| {
+            kurbo::Point::new(v[0].as_f64().unwrap(), v[1].as_f64().unwrap())
+        };
+        json.as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, data)| {
+                let mut paths = Vec::new();
+                let mut path = kurbo::BezPath::new();
+                for op in data["ops"].as_array().unwrap() {
+                    let pts = op[1].as_array().unwrap();
+                    match op[0].as_str().unwrap() {
+                        "moveTo" => path.move_to(pt(&pts[0])),
+                        "lineTo" => path.line_to(pt(&pts[0])),
+                        "curveTo" => path.curve_to(pt(&pts[0]), pt(&pts[1]), pt(&pts[2])),
+                        "closePath" => {
+                            path.close_path();
+                            paths.push(std::mem::take(&mut path));
+                        }
+                        other => panic!("unexpected op {other}"),
+                    }
+                }
+                (name.clone(), paths)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_stroke_probe_matches_the_glyphs_export() {
+        // Glyphs fits each offset with one cubic, which strays up to ~4.6
+        // units from the true offset; glyphs-stroke keeps to half a unit
+        const TOLERANCE: f64 = 5.0;
+        // exported with overlaps kept, so each stroke is its own contour
+        let result =
+            TestCompile::compile_source_keeping_overlaps("glyphs3/StrokeProbe/StrokeProbe.glyphs");
+        let mut failures = Vec::new();
+        for (name, expected) in stroke_probe_truth() {
+            // an open path without a stroke: Glyphs 3.5 exports it as a line
+            // contour of no area, fontc as an open one
+            if matches!(name.as_str(), ".notdef" | "space" | "openplain") {
+                continue;
+            }
+            let glyph = result.read_ir_glyph(&name);
+            let got = &glyph.default_instance().contours;
+            let (got, expected) = (flatten(got), flatten(&expected));
+            let error = directed(&got, &expected).max(directed(&expected, &got));
+            if got.len() != expected.len() || error > TOLERANCE {
+                failures.push(format!(
+                    "{name}: {} contours vs Glyphs' {}, {error:.2} apart",
+                    got.len(),
+                    expected.len()
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn a_static_font_removes_the_overlaps_of_stroke_outlines() {
+        // "cross" strokes two crossing lines: two outlines, which a static
+        // font merges into one, as Glyphs' export does
+        let kept =
+            TestCompile::compile_source_keeping_overlaps("glyphs3/StrokeProbe/StrokeProbe.glyphs");
         assert_eq!(
-            result.run_expect_err().to_string(),
-            "3 glyphs are drawn with path strokes, which fontc can't expand yet: hyphen, endash, \
-             underscore"
+            kept.read_ir_glyph("cross")
+                .default_instance()
+                .contours
+                .len(),
+            2
         );
+        let removed = TestCompile::compile_source("glyphs3/StrokeProbe/StrokeProbe.glyphs");
+        let glyphs = removed.glyphs();
+        let glyphs = glyphs.read();
+        let Some(glyf::Glyph::Simple(cross)) =
+            &glyphs[removed.get_glyph_index("cross").unwrap() as usize]
+        else {
+            panic!("cross is a simple glyph");
+        };
+        assert_eq!(cross.number_of_contours(), 1);
+    }
+
+    // glyphs3/StrokesTwoMasters/ strokes one path per glyph in two masters
+    // whose outlines, each fitted alone, have different nodes (see its
+    // generate.py).
+    const STROKES_TWO_MASTERS: &str = "glyphs3/StrokesTwoMasters/StrokesTwoMasters.glyphs";
+    const STROKED_GLYPHS: [&str; 6] = ["scurve", "hook", "bracket", "inset", "ring", "bowl"];
+
+    #[rstest]
+    #[case::glyf(false)]
+    #[case::cff2(true)]
+    fn a_stroked_source_builds_a_variable_font(#[case] cff: bool) {
+        let result = TestCompile::compile(STROKES_TWO_MASTERS, |mut options| {
+            if cff {
+                options.flags |= Flags::CFF_OUTLINES | Flags::DECOMPOSE_COMPONENTS;
+            }
+            options
+        });
+        let font = result.font();
+        assert_eq!(font.fvar().unwrap().axis_count(), 1);
+        let outlines: &[u8; 4] = if cff { b"CFF2" } else { b"gvar" };
+        assert!(font.table_data(Tag::new(outlines)).is_some());
+        for name in STROKED_GLYPHS {
+            let glyph = result.read_ir_glyph(name);
+            let shapes: Vec<Vec<usize>> = glyph
+                .sources()
+                .values()
+                .map(|source| source.contours.iter().map(|c| c.elements().len()).collect())
+                .collect();
+            assert_eq!(shapes.len(), 2, "{name}");
+            assert!(
+                !shapes[0].is_empty() && shapes.iter().all(|s| s == &shapes[0]),
+                "{name}: {shapes:?}"
+            );
+        }
+    }
+
+    #[rstest]
+    #[case::glyf(false)]
+    #[case::cff(true)]
+    fn a_stroked_instance_between_masters_builds(#[case] cff: bool) {
+        let result = compile_static(
+            STROKES_TWO_MASTERS,
+            Some("Strokes Two Masters Medium"),
+            cff,
+            false,
+        );
+        for name in STROKED_GLYPHS {
+            assert!(contours_drawn(&result, name) > 0, "{name} is blank");
+        }
     }
 
     // ---- designspace discrete axes: one variable font at a time ----

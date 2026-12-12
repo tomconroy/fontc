@@ -1003,6 +1003,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "glyphs-stroke"
+version = "0.1.0"
+
+[[package]]
 name = "glyphs2fontir"
 version = "2.0.0"
 dependencies = [
@@ -1011,6 +1015,7 @@ dependencies = [
  "fontdrasil",
  "fontir",
  "glyphs-reader",
+ "glyphs-stroke",
  "indexmap",
  "kurbo",
  "log",

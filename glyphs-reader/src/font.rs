@@ -895,13 +895,36 @@ impl FromPlist for LayerAttributes {
 pub struct ShapeAttributes {
     pub gradient: Option<Gradient>,
     pub fill_color: Option<Color>,
-    /// Whether the shape is a path Glyphs draws with a stroke: one with a
-    /// stroke width or height in its `attr`, which Glyphs expands into an
-    /// outline on export. fontc doesn't expand strokes, so such a path would
-    /// reach the font as the bare line it follows. A stroke position or line
-    /// caps alone, which sources keep on filled paths (Merriweather's `Eng`
-    /// has `strokePos = 0`), don't make one.
-    pub stroked: bool,
+    /// The stroke Glyphs draws the path with, if it has one: a stroke width
+    /// or height in its `attr`. Glyphs exports the outline around the path,
+    /// not the path. A stroke position or line caps alone, which sources keep
+    /// on filled paths (Merriweather's `Eng` has `strokePos = 0`), don't make
+    /// one.
+    pub stroke: Option<PathStroke>,
+}
+
+/// A path's stroke, as its `attr` gives it: each value as written, quoted or
+/// not, and `None` where the file has none.
+///
+/// The file stores the line the stroke follows; Glyphs expands it into an
+/// outline on export (see the `glyphs-stroke` crate).
+#[derive(Clone, Default, Debug, PartialEq, Eq, Hash, FromPlist)]
+pub struct PathStroke {
+    /// `strokeWidth`: the thickness across a vertical stroke.
+    pub width: Option<OrderedFloat<f64>>,
+    /// `strokeHeight`: the thickness across a horizontal stroke; Glyphs uses
+    /// the width when there is none.
+    pub height: Option<OrderedFloat<f64>>,
+    /// `strokePos`: 0 (or none) centered on the path, 1 on its left, -1 on its
+    /// right.
+    pub position: Option<OrderedFloat<f64>>,
+    /// `lineCapStart`: 0 (or none) butt, 1 round, 2 round inset, 3 square, 4
+    /// cut along the nearer axis.
+    pub line_cap_start: Option<OrderedFloat<f64>>,
+    /// `lineCapEnd`, as `line_cap_start`.
+    pub line_cap_end: Option<OrderedFloat<f64>>,
+    /// `fill`: a closed path is also filled, so only its outer edge shows.
+    pub fill: bool,
 }
 
 impl ShapeAttributes {
@@ -2324,10 +2347,15 @@ struct RawShapeAttributes {
     opacity: Option<f64>,
     /// v4
     compositing: Option<String>,
-    // Glyphs 3+: a path drawn with a stroke. Plist, not numbers: we only ask
-    // whether they are there.
+    // Glyphs 3+: a path drawn with a stroke. Plist, not numbers: Glyphs
+    // writes the same key quoted and bare (`lineCapStart = "1";` and `= 1;`
+    // in one file).
     stroke_width: Option<Plist>,
     stroke_height: Option<Plist>,
+    stroke_pos: Option<Plist>,
+    line_cap_start: Option<Plist>,
+    line_cap_end: Option<Plist>,
+    fill: Option<Plist>,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, FromPlist)]
@@ -2466,8 +2494,32 @@ impl RawShapeAttributes {
                 .as_ref()
                 .map(|c| c.cook(format_version))
                 .transpose()?,
-            stroked: self.stroke_width.is_some() || self.stroke_height.is_some(),
+            stroke: self.stroke()?,
         })
+    }
+
+    fn stroke(&self) -> Result<Option<PathStroke>, String> {
+        if self.stroke_width.is_none() && self.stroke_height.is_none() {
+            return Ok(None);
+        }
+        let number = |key: &str, value: &Option<Plist>| {
+            value
+                .as_ref()
+                .map(|v| {
+                    v.as_f64()
+                        .map(OrderedFloat)
+                        .ok_or_else(|| format!("{key} {v:?} is not a number"))
+                })
+                .transpose()
+        };
+        Ok(Some(PathStroke {
+            width: number("strokeWidth", &self.stroke_width)?,
+            height: number("strokeHeight", &self.stroke_height)?,
+            position: number("strokePos", &self.stroke_pos)?,
+            line_cap_start: number("lineCapStart", &self.line_cap_start)?,
+            line_cap_end: number("lineCapEnd", &self.line_cap_end)?,
+            fill: number("fill", &self.fill)?.is_some_and(|f| f.0 != 0.0),
+        }))
     }
 }
 
@@ -11519,7 +11571,7 @@ unitsPerEm = 1000;
     }
 
     #[test]
-    fn a_path_with_stroke_attributes_is_stroked() {
+    fn a_path_with_stroke_attributes_has_a_stroke() {
         let font = Font::load_from_string(
             r#"{
 .formatVersion = 3;
@@ -11527,7 +11579,7 @@ familyName = Test;
 fontMaster = ({ id = m01; });
 glyphs = (
 { glyphname = stroked; layers = ({ layerId = m01; width = 600; shapes = (
-{ attr = { lineCapEnd = "1"; lineCapStart = "1"; strokeHeight = 60; strokeWidth = 60; };
+{ attr = { lineCapEnd = 2; lineCapStart = "1"; strokeHeight = "64"; strokePos = -1; strokeWidth = 60; };
 closed = 0; nodes = ((100,300,l), (500,300,l)); }
 ); }); },
 { glyphname = open; layers = ({ layerId = m01; width = 600; shapes = (
@@ -11542,13 +11594,24 @@ unitsPerEm = 1000;
 }"#,
         )
         .unwrap();
-        let stroked = |name: &str| match &font.glyphs[name].layers[0].shapes[0] {
-            Shape::Path(path) => path.attributes.stroked,
+        let stroke = |name: &str| match &font.glyphs[name].layers[0].shapes[0] {
+            Shape::Path(path) => path.attributes.stroke.clone(),
             Shape::Component(_) => panic!("{name} draws a path"),
         };
-        assert!(stroked("stroked"));
-        assert!(!stroked("open"));
+        assert_eq!(
+            stroke("stroked"),
+            Some(PathStroke {
+                width: Some(60.0.into()),
+                height: Some(64.0.into()),
+                position: Some((-1.0).into()),
+                // quoted or not
+                line_cap_start: Some(1.0.into()),
+                line_cap_end: Some(2.0.into()),
+                fill: false,
+            })
+        );
+        assert_eq!(stroke("open"), None);
         // a stroke position or line caps without a width are not a stroke
-        assert!(!stroked("filled"));
+        assert_eq!(stroke("filled"), None);
     }
 }
