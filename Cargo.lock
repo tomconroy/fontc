@@ -870,6 +870,7 @@ dependencies = [
  "chrono",
  "diff",
  "fontdrasil",
+ "glyphs-stroke",
  "indexmap",
  "kurbo",
  "log",

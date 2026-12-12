@@ -762,7 +762,7 @@ pub(crate) fn expand_strokes(
             .map_err(|e| bad(format!("can't be expanded compatibly in every master: {e}")))?;
         for (layer_out, outline) in out.iter_mut().zip(outlines) {
             if let Some(slot) = layer_out.get_mut(index) {
-                *slot = Some(outline.iter().map(|c| to_bez_path(c)).collect());
+                *slot = Some(outline.iter().map(|c| ir::stroke_contour(c)).collect());
             }
         }
     }
@@ -802,30 +802,65 @@ fn to_stroke(stroke: &glyphs_reader::PathStroke) -> Result<glyphs_stroke::Stroke
     }
 }
 
-/// An expanded outline contour as a closed path, starting where it starts.
+/// Each stroked path of `layer` as fontir keeps it, so that a static instance
+/// can stroke its own centerline: its shape index, the index of its
+/// outline's first contour, how many contours the outline has, and the path
+/// and stroke, moved by `shift` as the layer's contours are.
 ///
-/// The last segment ends where the first starts, exactly: closing the path
-/// draws it when it is a line, as for a Glyphs path, so every master of a
-/// stroke gets the same points whatever its rounding.
-fn to_bez_path(contour: &[glyphs_stroke::Segment]) -> BezPath {
-    let mut path = BezPath::new();
-    let Some(first) = contour.first() else {
-        return path;
-    };
-    let start = first.start();
-    path.move_to(start);
-    let last = contour.len() - 1;
-    for (i, segment) in contour.iter().enumerate() {
-        match *segment {
-            glyphs_stroke::Segment::Line(..) if i == last => (),
-            glyphs_stroke::Segment::Line(_, end) => path.line_to(end),
-            glyphs_stroke::Segment::Cubic(_, c1, c2, end) => {
-                path.curve_to(c1, c2, if i == last { start } else { end })
+/// `strokes` is the layer's outlines from [`expand_strokes`].
+pub(crate) fn stroke_sources(
+    layer: &Layer,
+    strokes: &[Option<Vec<BezPath>>],
+    shift: kurbo::Vec2,
+) -> Vec<(usize, usize, usize, ir::StrokeSource)> {
+    let mut out = Vec::new();
+    let mut contour = 0;
+    for (index, shape) in layer.shapes.iter().enumerate() {
+        let Shape::Path(path) = shape else {
+            continue;
+        };
+        let outline = match strokes.get(index) {
+            Some(Some(outline)) => outline,
+            _ => {
+                contour += 1;
+                continue;
             }
+        };
+        if let Some(Ok(stroke)) = path.attributes.stroke.as_ref().map(to_stroke) {
+            let nodes = path
+                .nodes
+                .iter()
+                .map(|node| ir::StrokeNode {
+                    x: node.pt.x - shift.x,
+                    y: node.pt.y - shift.y,
+                    kind: match node.node_type {
+                        NodeType::Line | NodeType::LineSmooth => ir::StrokeNodeKind::Line,
+                        NodeType::Curve | NodeType::CurveSmooth => ir::StrokeNodeKind::Curve,
+                        NodeType::QCurve | NodeType::QCurveSmooth => ir::StrokeNodeKind::QCurve,
+                        NodeType::OffCurve => ir::StrokeNodeKind::OffCurve,
+                    },
+                })
+                .collect();
+            let given = path.attributes.stroke.as_ref().and_then(|s| s.height);
+            out.push((
+                index,
+                contour,
+                outline.len(),
+                ir::StrokeSource {
+                    nodes,
+                    closed: path.closed,
+                    width: stroke.width,
+                    height: given.map(OrderedFloat::into_inner).filter(|h| *h > 0.0),
+                    position: stroke.position,
+                    cap_start: stroke.cap_start,
+                    cap_end: stroke.cap_end,
+                    fill: stroke.fill,
+                },
+            ));
         }
+        contour += outline.len();
     }
-    path.close_path();
-    path
+    out
 }
 
 /// A [Font] with some prework to convert to IR predone.

@@ -69,7 +69,8 @@ use crate::{
     ir::{
         Anchor, Condition, GlobalMetrics, GlobalMetricsBuilder, Glyph, GlyphAnchors, GlyphInstance,
         KernGroup, KernPair, KernSide, KerningInstance, NameBuilder, NameKey, NamedInstance,
-        PostscriptSettings, Rule, StaticMetadata, StyleMapStyle, VariableFeature,
+        PostscriptSettings, Rule, StaticMetadata, StrokeNode, StrokeSource, StrokedPath,
+        StyleMapStyle, VariableFeature,
     },
 };
 
@@ -419,12 +420,115 @@ pub fn pin_glyph(
         Some(instance) => instance,
         None => interpolate_glyph_instance(static_metadata, glyph, pin)?,
     };
+    let instance = stroke_at(static_metadata, glyph, pin, instance)?;
     Glyph::new(
         glyph.name.clone(),
         glyph.emit_to_binary,
         glyph.codepoints.clone(),
         HashMap::from([(static_metadata.default_location().clone(), instance)]),
     )
+}
+
+/// `instance`, the glyph pinned at `pin`, with each stroke's outline drawn
+/// anew from the stroke at `pin`.
+///
+/// Glyphs exports a static instance by interpolating the masters' centerlines
+/// and stroke widths and stroking the result, not by interpolating the
+/// masters' outlines: an instance between masters has the outline of its own
+/// stroke, with the nodes its own fit makes, and one on a master has that
+/// master's path stroked alone. Each source's outline here was expanded
+/// compatibly with the others' for a variable font, so pinned outlines are
+/// replaced by the stroke at the pin. A stroke height interpolates only where
+/// every source gives one, as in Glyphs (see [`StrokeSource::height`]).
+fn stroke_at(
+    static_metadata: &StaticMetadata,
+    glyph: &Glyph,
+    pin: &NormalizedLocation,
+    mut instance: GlyphInstance,
+) -> Result<GlyphInstance, BadGlyph> {
+    if glyph.strokes().is_empty() {
+        return Ok(instance);
+    }
+    let axis_order: Vec<_> = static_metadata.axes.iter().map(|a| a.tag).collect();
+    let at = fit(pin, &axis_order);
+    let model = variation_model_for_glyph(static_metadata, glyph);
+    // last first, so that replacing one outline leaves the indices of those
+    // before it as they were
+    let mut strokes: Vec<&StrokedPath> = glyph.strokes().iter().collect();
+    strokes.sort_by_key(|s| std::cmp::Reverse(s.first_contour));
+    for stroked in strokes {
+        let source = match stroked
+            .sources
+            .iter()
+            .find(|(loc, _)| fit(loc, &axis_order) == at)
+        {
+            Some((_, source)) => source.clone(),
+            None => interpolate_stroke(&model, pin, stroked)
+                .map_err(|e| BadGlyph::new(&glyph.name, e))?,
+        };
+        let range = stroked.first_contour..stroked.first_contour + stroked.contours;
+        if range.end > instance.contours.len() {
+            log::warn!(
+                "'{}' has fewer contours than its stroke's outline needs; \
+                 its outline interpolates",
+                glyph.name
+            );
+            continue;
+        }
+        instance.contours.splice(range, source.outline());
+    }
+    Ok(instance)
+}
+
+/// The stroke of `stroked` at `pin`, from its sources'.
+fn interpolate_stroke(
+    model: &VariationModel,
+    pin: &NormalizedLocation,
+    stroked: &StrokedPath,
+) -> Result<StrokeSource, DeltaError> {
+    let heights = stroked.sources.values().all(|s| s.height.is_some());
+    let values: HashMap<_, _> = stroked
+        .sources
+        .iter()
+        .map(|(loc, s)| {
+            let mut v: Vec<f64> = s.nodes.iter().flat_map(|n| [n.x, n.y]).collect();
+            v.push(s.width);
+            v.push(s.position);
+            if heights {
+                v.push(s.height.unwrap_or(s.width));
+            }
+            (loc.clone(), v)
+        })
+        .collect();
+    let v: Vec<f64> = model.interpolate_from_masters(pin, &values)?;
+    // every source has the same structure (the outlines were expanded
+    // compatibly); any one gives the node types, caps and fill
+    let template = stroked
+        .sources
+        .values()
+        .next()
+        .expect("a stroked path has a source");
+    let n = template.nodes.len();
+    let nodes = template
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| StrokeNode {
+            x: v[2 * i],
+            y: v[2 * i + 1],
+            kind: node.kind,
+        })
+        .collect();
+    Ok(StrokeSource {
+        nodes,
+        closed: template.closed,
+        width: v[2 * n],
+        position: v[2 * n + 1],
+        height: heights.then(|| v[2 * n + 2]),
+        cap_start: template.cap_start,
+        cap_end: template.cap_end,
+        fill: template.fill,
+    })
 }
 
 /// `anchors` reduced to their interpolated positions at `pin`.

@@ -50,7 +50,8 @@ use write_fonts::{
 use crate::stat::to_stat_axes;
 use crate::toir::{
     FontInfo, design_location, expand_strokes, instance_family_name, instance_full_name,
-    static_instances, to_ir_color, to_ir_contours_and_components, to_ir_features, to_ir_paint,
+    static_instances, stroke_sources, to_ir_color, to_ir_contours_and_components, to_ir_features,
+    to_ir_paint,
 };
 
 const UFO2FT_FILTERS: &str = "com.github.googlei18n.ufo2ft.filters";
@@ -2535,6 +2536,9 @@ impl Work<Context, WorkId, Error> for GlyphIrWork {
             Err(e) => return Err(e.into()),
         };
         let (strokes, fill_in_strokes) = strokes.split_at(layers.len());
+        // each stroked path's sources, by shape index, for a static instance
+        // to stroke its own centerline (see ir::StrokedPath)
+        let mut stroked = StrokeRecords::default();
 
         // Glyphs have layers that match up with masters, and masters have locations
         let mut axis_positions: HashMap<Tag, HashSet<NormalizedCoord>> = HashMap::new();
@@ -2551,6 +2555,7 @@ impl Work<Context, WorkId, Error> for GlyphIrWork {
             for (tag, coord) in location.iter() {
                 axis_positions.entry(*tag).or_default().insert(*coord);
             }
+            stroked.add(layer, strokes, &location, instance.contours.len());
             ir_glyph.try_add_source(&location, instance).map_err(|_| {
                 // It's a duplicate location, but we have more context so pass it on to user
                 BadGlyph::new(
@@ -2604,6 +2609,7 @@ impl Work<Context, WorkId, Error> for GlyphIrWork {
                 &global_metrics,
                 erase_open_corners,
             )?;
+            stroked.add(layer, strokes, &loc, instance.contours.len());
             ir_glyph.try_add_source(&loc, instance)?;
             for (tag, coord) in loc.iter() {
                 axis_positions.entry(*tag).or_default().insert(*coord);
@@ -2628,6 +2634,7 @@ impl Work<Context, WorkId, Error> for GlyphIrWork {
                 }
             }
         }
+        ir_glyph.strokes = stroked.finish();
         let mut ir_glyph = ir_glyph.build()?;
         if self.is_bracket_glyph() {
             let box_ = bracket_glyphs(glyph, axes)
@@ -2680,6 +2687,51 @@ impl Work<Context, WorkId, Error> for GlyphIrWork {
 const GLYPHS_ORIGIN_ANCHOR: &str = "*origin";
 
 /// The `*origin` anchor's position, if the layer has one.
+/// A glyph's stroked paths as its sources are read, by shape index.
+#[derive(Default)]
+struct StrokeRecords {
+    paths: BTreeMap<usize, (usize, usize, HashMap<NormalizedLocation, ir::StrokeSource>)>,
+    /// A path whose outline sits at different contours in different sources,
+    /// or past the end of one: its pinned outline can't be replaced, and
+    /// interpolates instead.
+    misplaced: BTreeSet<usize>,
+}
+
+impl StrokeRecords {
+    fn add(
+        &mut self,
+        layer: &Layer,
+        strokes: &[Option<Vec<BezPath>>],
+        location: &NormalizedLocation,
+        contours: usize,
+    ) {
+        for (index, first, count, source) in
+            stroke_sources(layer, strokes, layer_origin_shift(layer))
+        {
+            let entry = self
+                .paths
+                .entry(index)
+                .or_insert_with(|| (first, count, HashMap::new()));
+            if (entry.0, entry.1) != (first, count) || first + count > contours {
+                self.misplaced.insert(index);
+            }
+            entry.2.insert(location.clone(), source);
+        }
+    }
+
+    fn finish(self) -> Vec<ir::StrokedPath> {
+        self.paths
+            .into_iter()
+            .filter(|(index, _)| !self.misplaced.contains(index))
+            .map(|(_, (first_contour, contours, sources))| ir::StrokedPath {
+                first_contour,
+                contours,
+                sources,
+            })
+            .collect()
+    }
+}
+
 fn layer_origin(layer: &Layer) -> Option<kurbo::Point> {
     layer
         .anchors
