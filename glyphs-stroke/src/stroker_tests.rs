@@ -506,13 +506,9 @@ fn halfway_between_masters_fills_as_the_halfway_stroke() {
         let expanded = expand(&path, closed, &mid);
         let apart = drawn_apart(&between, &expanded);
         let differ = fill_difference(&between, &expanded);
-        println!(
-            "{name}: outlines {apart:.2} apart, fills differ by {:.3}%",
-            differ * 100.0
-        );
         assert!(
             differ < 0.01,
-            "{name}: fills differ by {:.2}%",
+            "{name}: fills differ by {:.2}% (outlines {apart:.2} apart)",
             differ * 100.0
         );
     }
