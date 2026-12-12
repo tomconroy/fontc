@@ -360,13 +360,17 @@ fn expand_with(nodes: &[Node], closed: bool, stroke: &Stroke, ctx: &mut Ctx) -> 
         let out = if !stroke.fill {
             vec![right_side, left_reversed]
         } else if area(&segs) >= 0.0 {
-            // Filled: only the outer edge — the right side of a
-            // counter-clockwise path, the left side of a clockwise one.
+            // Filled: the right side alone, whichever way the path runs —
+            // for a centered stroke on a counter-clockwise path that is the
+            // outer edge, and with `strokePos` 1 it is the path itself (a
+            // clockwise one too: Glyphs fills a clockwise path stroked
+            // outward to the path, not to the stroke's outer edge). Turned
+            // to run counter-clockwise, as an outer contour does.
             ctx.filled_ccw = Some(true);
             vec![right_side]
         } else {
             ctx.filled_ccw = Some(false);
-            vec![left_reversed]
+            vec![right_side.iter().rev().map(Seg::reversed).collect()]
         };
         return out.into_iter().filter(|s| !s.is_empty()).collect();
     }

@@ -513,3 +513,70 @@ fn halfway_between_masters_fills_as_the_halfway_stroke() {
         );
     }
 }
+
+/// A circle of radius 300 about (500, 500), counter-clockwise from its right.
+fn circle() -> Vec<Node> {
+    let k = 300.0 * 0.5523;
+    vec![
+        n(800.0, 500.0 + k, O),
+        n(500.0 + k, 800.0, O),
+        n(500.0, 800.0, C),
+        n(500.0 - k, 800.0, O),
+        n(200.0, 500.0 + k, O),
+        n(200.0, 500.0, C),
+        n(200.0, 500.0 - k, O),
+        n(500.0 - k, 200.0, O),
+        n(500.0, 200.0, C),
+        n(500.0 + k, 200.0, O),
+        n(800.0, 500.0 - k, O),
+        n(800.0, 500.0, C),
+    ]
+}
+
+/// The same circle, clockwise: every curve's nodes in the opposite order.
+fn circle_clockwise() -> Vec<Node> {
+    let mut nodes = circle();
+    nodes.reverse();
+    // a closed path's start node is its last; after reversing, the off-curve
+    // pairs must each precede their on-curve again
+    nodes.rotate_left(1);
+    nodes
+}
+
+/// A filled stroke keeps its right side, whichever way the path runs: on a
+/// path stroked to its left (`strokePos` 1) that is the path itself, the
+/// stroke on the outside of a clockwise path dropped (Glyphs 3.5 exports a
+/// fisheye drawn so as a dot inside its ring). Always one counter-clockwise
+/// contour.
+#[test]
+fn a_filled_stroke_keeps_its_right_side() {
+    let stroke = Stroke {
+        position: 1.0,
+        fill: true,
+        ..round_stroke(152.0)
+    };
+    for (name, path) in [("ccw", circle()), ("cw", circle_clockwise())] {
+        let out = expand(&path, true, &stroke);
+        assert_eq!(out.len(), 1, "{name}");
+        let drawn = sample(&out[0]);
+        assert!(area(&out[0]) > 0.0, "{name} runs clockwise");
+        for p in &drawn {
+            let r = dist(*p, (500.0, 500.0));
+            assert!(
+                (r - 300.0).abs() < 1.0,
+                "{name}: {p:?} is {r:.1} from the center"
+            );
+        }
+    }
+    // a centered filled stroke on a counter-clockwise path: its outer edge
+    let out = expand(
+        &circle(),
+        true,
+        &Stroke {
+            fill: true,
+            ..round_stroke(152.0)
+        },
+    );
+    let r = dist(sample(&out[0])[0], (500.0, 500.0));
+    assert!((r - 376.0).abs() < 1.0, "{r:.1}");
+}
