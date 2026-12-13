@@ -745,6 +745,7 @@ mod tests {
             BeWorkIdentifier::Cmap.into(),
             BeWorkIdentifier::Colr.into(),
             BeWorkIdentifier::Cpal.into(),
+            BeWorkIdentifier::Svg.into(),
             BeWorkIdentifier::Font.into(),
             BeWorkIdentifier::Fvar.into(),
             BeWorkIdentifier::Gasp.into(),
@@ -3518,6 +3519,113 @@ mod tests {
             assert_eq!(categories.get(mark), Some(&GlyphClassDef::Mark), "{mark}");
             assert_eq!(categories.get(format!("{mark}.color0").as_str()), None);
         }
+    }
+
+    fn compile_color_instance(instance: &str, flavor_otf: bool) -> TestCompile {
+        let mut result = TestCompile::new_with_source_options(
+            "glyphs3/ColorExportParameters.glyphs",
+            &SourceOptions {
+                instance: Some(format!("Test {instance}")),
+                ..Default::default()
+            },
+            |mut options| {
+                if flavor_otf {
+                    options.flags.set(Flags::CFF_OUTLINES, true);
+                    options.flags.set(Flags::DECOMPOSE_COMPONENTS, true);
+                }
+                options
+            },
+        );
+        result.run();
+        result
+    }
+
+    /// Each glyph's SVG document, by name.
+    fn svg_documents(result: &TestCompile) -> BTreeMap<String, String> {
+        let font = result.font();
+        let svg = font.svg().unwrap();
+        result
+            .fe_context
+            .glyph_order
+            .get()
+            .iter()
+            .filter_map(|(gid, name)| {
+                svg.glyph_data(gid.into())
+                    .map(|data| (name.to_string(), String::from_utf8(data.to_vec()).unwrap()))
+            })
+            .collect()
+    }
+
+    fn fills(document: &str) -> Vec<&str> {
+        document
+            .split("<path ")
+            .skip(1)
+            .map(|path| path.split(" d=").next().unwrap())
+            .collect()
+    }
+
+    // An instance that turns COLR off and SVG on gets an SVG table as Glyphs
+    // exports it, and neither COLR nor CPAL nor the palette layers' glyphs.
+    #[rstest]
+    #[case::ttf(false)]
+    #[case::otf(true)]
+    fn an_instance_can_draw_its_color_layers_in_an_svg_table(#[case] otf: bool) {
+        let result = compile_color_instance("Svg", otf);
+        let font = result.font();
+        for tag in [b"COLR", b"CPAL"] {
+            assert!(font.table_data(Tag::new(tag)).is_none(), "{tag:?}");
+        }
+        assert!(!result.contains_glyph("A.color0"));
+        assert!(!result.contains_glyph("A.color1"));
+        let documents = svg_documents(&result);
+        assert_eq!(
+            documents.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["A", "Adot", "dot"],
+            "a glyph whose name starts with _ has no document"
+        );
+        let gid = result.get_gid("A").to_u32();
+        assert!(
+            documents["A"].starts_with(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" id="glyph{gid}"><path "#
+            )),
+            "{}",
+            documents["A"]
+        );
+        let blue = r##"fill="#0000FF" fill-opacity="0.5019607843137255""##;
+        assert_eq!(fills(&documents["A"]), vec![blue, r#"fill="currentColor""#]);
+        // a composite draws its color component's layers and its other
+        // components in the text color
+        assert_eq!(
+            fills(&documents["Adot"]),
+            vec![blue, r#"fill="currentColor""#, r#"fill="currentColor""#]
+        );
+        assert_eq!(fills(&documents["dot"]), vec![r#"fill="currentColor""#]);
+        // y points down; dot's square moved 10 right, as the component says
+        assert!(
+            documents["Adot"].contains("260,-500"),
+            "{}",
+            documents["Adot"]
+        );
+    }
+
+    #[test]
+    fn an_instance_can_turn_color_off() {
+        let result = compile_color_instance("Plain", true);
+        let font = result.font();
+        for tag in [b"COLR", b"CPAL", b"SVG "] {
+            assert!(font.table_data(Tag::new(tag)).is_none(), "{tag:?}");
+        }
+        assert!(!result.contains_glyph("A.color0"));
+    }
+
+    #[test]
+    fn an_instance_without_color_parameters_has_colr() {
+        let result = compile_color_instance("Colr", false);
+        let font = result.font();
+        assert!(font.table_data(Tag::new(b"COLR")).is_some());
+        assert!(font.table_data(Tag::new(b"CPAL")).is_some());
+        assert!(font.table_data(Tag::new(b"SVG ")).is_none());
+        assert!(result.contains_glyph("A.color0"));
     }
 
     // Glyphs.app zeroes the advance of a nonspacing mark's color layer glyphs

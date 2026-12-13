@@ -609,6 +609,10 @@ impl Work<Context, AnyWorkId, Error> for ColrWork {
         let Some(paint_graph) = context.ir.paint_graph.try_get() else {
             return Ok(());
         };
+        // the color glyphs go to an SVG table only
+        if paint_graph.base_glyphs.is_empty() {
+            return Ok(());
+        }
         // COLR clip boxes are computed from glyf fragments, which a CFF build
         // never produces
         if context.flags.contains(Flags::CFF_OUTLINES) {

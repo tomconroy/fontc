@@ -2922,6 +2922,10 @@ impl Work<Context, WorkId, Error> for ColorPaletteWork {
 
     #[tracing::instrument(name = "glyphs2fontir::ColorPaletteWork::exec", skip_all)]
     fn exec(&self, context: &Context) -> Result<(), Error> {
+        // CPAL goes with COLR; an SVG table names its colors itself
+        if !self.font_info.color_output.colr {
+            return Ok(());
+        }
         // Directly declared palette(s), preferring master to global
         let mut palettes = if let Some(declared_palettes) = self.font_info.font.color_palettes() {
             declared_palettes
@@ -3048,12 +3052,17 @@ impl Work<Context, WorkId, Error> for ColorGlyphsWork {
         if self.font_info.color_glyphs.is_empty() {
             return Ok(());
         }
+        let output = self.font_info.color_output;
         let mut graph = ColorGlyphs {
             base_glyphs: IndexMap::with_capacity(self.font_info.color_glyphs.len()),
             clip_boxes: BTreeMap::new(),
+            svg: output
+                .svg_palette
+                .map(|palette| crate::svg::svg_glyphs(&self.font_info, palette)),
         };
         let palette = self.font_info.font.default_palette();
-        for (glyph_name, split_glyph_names) in self.font_info.color_glyphs.iter() {
+        let colr_glyphs = self.font_info.color_glyphs.iter().filter(|_| output.colr);
+        for (glyph_name, split_glyph_names) in colr_glyphs {
             let color_glyph = self.get_glyph(glyph_name);
 
             // Both single glyphs and split glyphs have 1..N shapes with the same paint
@@ -3077,6 +3086,9 @@ impl Work<Context, WorkId, Error> for ColorGlyphsWork {
             graph
                 .base_glyphs
                 .insert(color_glyph.name.clone().into(), paint);
+        }
+        if graph.base_glyphs.is_empty() && graph.svg.is_none() {
+            return Ok(());
         }
         context.paint_graph.set(graph);
         Ok(())
@@ -6688,7 +6700,8 @@ instances = (
             [
                 "# Prefix: Lookups\nlookup A { sub a by b; } A;",
                 "# Prefix: Lookups\nlookup B { sub b by c; } B;",
-                "feature liga {\n# automatic\nsub f i by f_i;\n} liga;",
+                // the automatic liga names glyphs this font doesn't have, so
+                // the instance's (as Glyphs writes it again) has no rule
                 "feature liga {\nsub f l by f_l;\n} liga;",
                 "feature smcp {\nsub a by a.sc;\n} smcp;",
             ]

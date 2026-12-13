@@ -35,6 +35,7 @@ use fontbe::{
     os2::create_os2_work,
     post::create_post_work,
     stat::create_stat_work,
+    svg::create_svg_work,
     varc::create_varc_work,
     vertical_metrics::create_vertical_metrics_work,
     vvar::create_vvar_work,
@@ -215,6 +216,7 @@ impl Workload {
         workload.add(create_cmap_work());
         workload.add(create_colr_work());
         workload.add(create_cpal_work());
+        workload.add(create_svg_work());
         workload.add(create_fvar_work());
         if !workload.cff_outlines {
             workload.add(create_gvar_work());

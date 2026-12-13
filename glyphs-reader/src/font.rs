@@ -202,6 +202,21 @@ pub struct CustomParameters {
     pub replace_feature: Vec<(SmolStr, String)>,
     /// The prefix name and new code of each 'Replace Prefix', in order.
     pub replace_prefix: Vec<(SmolStr, String)>,
+    /// 'Export COLR Table': whether an instance's color layers go to COLR
+    /// and CPAL.
+    pub export_colr_table: Option<bool>,
+    /// 'Color Layers to COLR', which an instance turns off with the table.
+    pub color_layers_to_colr: Option<bool>,
+    /// 'Export SVG Table': whether an instance's color layers go to an SVG
+    /// table.
+    pub export_svg_table: Option<bool>,
+    /// 'Color Layers to SVG', which an instance turns on with the table.
+    pub color_layers_to_svg: Option<bool>,
+    /// 'Color Palette for SVG': the palette an SVG table's colors come from.
+    pub color_palette_for_svg: Option<i64>,
+    /// 'Color Palette for CPAL', read so it isn't reported as unknown; fontc
+    /// writes every palette to CPAL.
+    pub color_palette_for_cpal: Option<i64>,
 }
 
 /// One entry of the 'Reencode Glyphs' instance parameter, e.g. `smiley=E100`.
@@ -437,6 +452,13 @@ pub struct Glyph {
     /// See [`SourceGlyphInfo`]: FEA glyph predicates compare these where the
     /// source set them, and the cooked values only where it did not.
     pub source_info: SourceGlyphInfo,
+    /// Whether the glyph whose drawing this is exports in the source.
+    ///
+    /// It belongs to the drawing, which 'Rename Glyphs' can give a name that
+    /// exports. Glyphs' SVG table leaves out a drawing that came from a glyph
+    /// that doesn't export (Marelle LIGNES Baton's `eight.case.lf`, drawn by
+    /// `eight.case.lf.cv02`).
+    pub drawing_exports: bool,
 }
 
 /// The glyph attributes a Glyphs.app source stores, exactly as it stored them.
@@ -506,6 +528,7 @@ impl Glyph {
             glyphs_app_info,
             smart_component_axes,
             source_info,
+            drawing_exports,
         } = self;
         std::mem::swap(layers, &mut other.layers);
         std::mem::swap(bracket_layers, &mut other.bracket_layers);
@@ -517,6 +540,7 @@ impl Glyph {
         std::mem::swap(smart_component_axes, &mut other.smart_component_axes);
         // what the source said of the categories moves with them
         std::mem::swap(source_info, &mut other.source_info);
+        std::mem::swap(drawing_exports, &mut other.drawing_exports);
     }
 }
 
@@ -1855,6 +1879,20 @@ impl RawCustomParameters {
                     Some(replacement) => params.replace_feature.push(replacement),
                     None => log::warn!("bad 'Replace Feature', ignored: {value:?}"),
                 },
+                "Export COLR Table" => add_and_report_issues!(export_colr_table, Plist::as_bool),
+                "Color Layers to COLR" => {
+                    add_and_report_issues!(color_layers_to_colr, Plist::as_bool)
+                }
+                "Export SVG Table" => add_and_report_issues!(export_svg_table, Plist::as_bool),
+                "Color Layers to SVG" => {
+                    add_and_report_issues!(color_layers_to_svg, Plist::as_bool)
+                }
+                "Color Palette for SVG" => {
+                    add_and_report_issues!(color_palette_for_svg, Plist::as_i64)
+                }
+                "Color Palette for CPAL" => {
+                    add_and_report_issues!(color_palette_for_cpal, Plist::as_i64)
+                }
                 "Replace Prefix" => match value.as_str().and_then(split_replacement) {
                     Some(replacement) => params.replace_prefix.push(replacement),
                     None => log::warn!("bad 'Replace Prefix', ignored: {value:?}"),
@@ -5019,6 +5057,7 @@ impl RawGlyph {
         Ok(Glyph {
             name: self.glyphname,
             export: self.export.unwrap_or(true),
+            drawing_exports: self.export.unwrap_or(true),
             layers: instances,
             bracket_layers,
             left_kern: self.kern_left,
@@ -11607,6 +11646,34 @@ unitsPerEm = 1000;
         assert!(font.glyphs["c.ss03"].export);
         assert_eq!(font.glyphs["c.ss03"].production_name, None);
         assert!(font.glyph_order.iter().all(|name| name != "c.cv01"));
+    }
+
+    #[test]
+    fn a_drawing_keeps_whether_its_glyph_exports() {
+        let mut font = Font::load_from_string(
+            r#"{
+.formatVersion = 3;
+familyName = Test;
+fontMaster = ({ id = m01; });
+glyphs = (
+{ glyphname = a; layers = ({ layerId = m01; width = 1; }); },
+{ glyphname = a.cv01; export = 0; layers = ({ layerId = m01; width = 2; }); },
+{ glyphname = b.cv01; export = 0; layers = ({ layerId = m01; width = 3; }); }
+);
+instances = ({ name = Regular; customParameters = ({ name = "Rename Glyphs"; value = ("*.cv01=*.ss01"); }, { name = "Rename Glyphs"; value = ("a.ss01=a"); }); });
+unitsPerEm = 1000;
+}"#,
+        )
+        .unwrap();
+        font.apply_instance_parameters(0);
+        // `a` exports, with the drawing of a glyph that didn't
+        assert_eq!(width(&font, "a"), 2.0);
+        assert!(font.glyphs["a"].export);
+        assert!(!font.glyphs["a"].drawing_exports);
+        assert!(font.glyphs["a.ss01"].drawing_exports);
+        // a moved glyph exports, its drawing still the one that didn't
+        assert!(font.glyphs["b.ss01"].export);
+        assert!(!font.glyphs["b.ss01"].drawing_exports);
     }
 
     #[test]

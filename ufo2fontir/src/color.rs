@@ -123,6 +123,7 @@ pub(crate) fn parse_color_layers(
     Ok(ColorGlyphs {
         base_glyphs,
         clip_boxes,
+        svg: None,
     })
 }
 

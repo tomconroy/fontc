@@ -23,6 +23,7 @@ pub mod orchestration;
 pub mod os2;
 pub mod post;
 pub mod stat;
+pub mod svg;
 #[cfg(test)]
 mod test_util;
 pub mod varc;

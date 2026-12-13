@@ -2,4 +2,5 @@
 
 pub mod source;
 mod stat;
+mod svg;
 mod toir;
