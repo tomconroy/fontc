@@ -113,7 +113,7 @@ pub(crate) fn filter_class(content: &str, exports: &HashSet<SmolStr>) -> String 
 ///
 /// A glyph that 'Rename Glyphs' moves to a name no glyph had is the same
 /// glyph to Glyphs, and its automatic classes list it under the new name
-/// (Marelle Baton's `G.cv01.ss02`, moved to `G.ss02`, is in `@Uppercase`).
+/// (with `*.cv01.ss02=*.ss02`, `a.cv01.ss02` is in `@Lowercase` as `a.ss02`).
 pub(crate) fn rename_in_class(content: &str, from: &str, to: &str) -> String {
     let (Some(open), Some(close)) = (content.find('['), content.rfind(']')) else {
         return content.to_string();
@@ -267,10 +267,10 @@ mod tests {
 
     #[test]
     fn a_moved_glyph_keeps_its_place_in_a_class() {
-        let class = "# automatic\n@Uppercase = [ G G.cv01.ss02 H\n];";
+        let class = "# automatic\n@Lowercase = [ a a.cv01.ss02 b\n];";
         assert_eq!(
-            rename_in_class(class, "G.cv01.ss02", "G.ss02"),
-            "# automatic\n@Uppercase = [ G G.ss02 H\n];"
+            rename_in_class(class, "a.cv01.ss02", "a.ss02"),
+            "# automatic\n@Lowercase = [ a a.ss02 b\n];"
         );
     }
 

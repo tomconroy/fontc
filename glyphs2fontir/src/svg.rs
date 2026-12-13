@@ -1,7 +1,8 @@
 //! The SVG table Glyphs exports for an instance that sets `Export SVG Table`.
 //!
-//! Read off Glyphs 3.5 and 4.1.1's exports of a real source (MarelleLIGNES),
-//! whose glyphs draw with palette layers:
+//! Read off Glyphs 3.5 and 4.1.1's exports of a source whose glyphs draw
+//! with palette layers (the synthetic `ColorExportParameters.glyphs` has
+//! the colour cases):
 //!
 //! * every glyph that draws gets a document, one `<path>` per fill, back to
 //!   front;
@@ -12,8 +13,8 @@
 //!   component whose glyph has color draws that glyph's paths where it
 //!   stands, and the others (with the glyph's own contours) are drawn in
 //!   `currentColor`, each run of them as one path;
-//! * a glyph whose name starts with `_` gets no document (Marelle's
-//!   `_part.lines` and `_part.baseline` export but have none), and nor does
+//! * a glyph whose name starts with `_` gets no document, even one that
+//!   exports, and nor does
 //!   one whose drawing 'Rename Glyphs' took from a glyph that doesn't
 //!   export ([`Glyph::drawing_exports`]).
 //!

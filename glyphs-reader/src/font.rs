@@ -463,8 +463,8 @@ pub struct Glyph {
     ///
     /// It belongs to the drawing, which 'Rename Glyphs' can give a name that
     /// exports. Glyphs' SVG table leaves out a drawing that came from a glyph
-    /// that doesn't export (Marelle LIGNES Baton's `eight.case.lf`, drawn by
-    /// `eight.case.lf.cv02`).
+    /// that doesn't export (with `*.cv02=*`, `a` drawn by an `export = 0`
+    /// `a.cv02` gets no SVG document).
     pub drawing_exports: bool,
 }
 
@@ -6541,7 +6541,7 @@ impl Font {
     /// so show the swapped drawing.
     ///
     /// When the font has `a` but no `b`, `a` is renamed `b`, as Glyphs does
-    /// (Marelle's `*.cv02=*.ss03` makes its `A.ss03` from `A.cv02`): the glyph
+    /// (`*.cv02=*.ss03` makes `a.ss03` from `a.cv02`): the glyph
     /// keeps its drawing, codepoints and categories, components and kerning
     /// that named it name it anew, and it exports under its new name, with
     /// no production name, as in Glyphs' exports.
@@ -6602,14 +6602,12 @@ impl Font {
     /// with the name.
     ///
     /// Glyphs decomposes such a component with the drawing its glyph had in
-    /// the source; the renames apply after. Marelle Baton's `dollar` uses
-    /// `S.cv01`, which the instance removes after swapping it with `S`: in
-    /// Glyphs' export `dollar` keeps the `S.cv01` drawing, now `S`, where by
-    /// name it would have the other one. A glyph that doesn't export is not
-    /// one the instance removes: its components are decomposed later, by
-    /// name, like every other component ([`Self::rename_glyphs`]). Marelle
-    /// 2's `Q.ss01.ss02` shows the parts its names hold after the swap,
-    /// though the instance also lists them in 'Remove Glyphs'.
+    /// the source; the renames apply after: with `*.cv01=*` and a 'Remove
+    /// Glyphs' of `*.cv01`, a `dollar` made of `S.cv01` keeps the `S.cv01`
+    /// drawing, now `S`, where by name it would have the other one. A glyph
+    /// that doesn't export is not one the instance removes: its components
+    /// are decomposed later, by name, like every other component
+    /// ([`Self::rename_glyphs`]), though the instance also lists it.
     ///
     /// Each such component is pointed at a copy of the glyph that doesn't
     /// export, which is decomposed as every component of a glyph that doesn't
@@ -6682,8 +6680,8 @@ impl Font {
         // Glyphs' own exports: a glyph renamed this way goes by its new name,
         // not a production name looked up for the old one, and exports
         // whatever the old one did, export status being the name's (as it
-        // is in a swap; Marelle's `export = 0` `eight.case.lf.cv02` exports
-        // as `eight.case.lf.ss03`)
+        // is in a swap; with `*.cv02=*.ss03`, an `export = 0` `a.cv02`
+        // exports as `a.ss03`)
         glyph.production_name = None;
         glyph.export = true;
         self.glyphs.insert(to.clone(), glyph);
