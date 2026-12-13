@@ -23,6 +23,7 @@ use log::{debug, warn};
 use ordered_float::OrderedFloat;
 use smol_str::SmolStr;
 
+use crate::automatic_features;
 use crate::error::Error;
 use crate::plist::{FromPlist, Plist, Token, Tokenizer, VecDelimiters};
 
@@ -378,6 +379,9 @@ pub struct FeatureSnippet {
     /// If `true` the content should be ignored.
     pub disabled: bool,
     kind: FeatureKind,
+    /// Whether Glyphs generates this code itself (`automatic = 1`), and so
+    /// regenerates it for an instance whose glyphs differ from the font's.
+    automatic: bool,
 }
 
 /// The class, prefix or feature a [`FeatureSnippet`] comes from.
@@ -391,11 +395,12 @@ enum FeatureKind {
 }
 
 impl FeatureSnippet {
-    fn new(kind: FeatureKind, content: String, disabled: bool) -> Self {
+    fn new(kind: FeatureKind, content: String, disabled: bool, automatic: bool) -> Self {
         FeatureSnippet {
             content,
             disabled,
             kind,
+            automatic,
         }
     }
 
@@ -5119,6 +5124,7 @@ impl RawFeature {
             FeatureKind::Prefix(name.into()),
             code,
             self.disabled(),
+            self.automatic == Some(1),
         ))
     }
 
@@ -5135,6 +5141,7 @@ impl RawFeature {
             FeatureKind::Class,
             code,
             self.disabled(),
+            self.automatic == Some(1),
         ))
     }
 
@@ -5152,6 +5159,7 @@ impl RawFeature {
             FeatureKind::Feature(name.into()),
             code,
             self.disabled(),
+            self.automatic == Some(1),
         ))
     }
 
@@ -6243,6 +6251,63 @@ impl Font {
         self.reencode_glyphs(reencodings);
         // last, so that a name a rename swapped a drawing into is what goes
         self.remove_glyphs(&removed_glyphs);
+        self.update_automatic_features();
+    }
+
+    /// Bring the automatic classes and features in line with the glyphs that
+    /// export, as Glyphs generates them again for an instance; code written
+    /// by hand stays as it is. See [`crate::automatic_features`].
+    fn update_automatic_features(&mut self) {
+        let exports: HashSet<SmolStr> = self
+            .glyphs
+            .values()
+            .filter(|glyph| glyph.export)
+            .map(|glyph| glyph.name.clone())
+            .collect();
+        let is_aalt =
+            |kind: &FeatureKind| matches!(kind, FeatureKind::Feature(tag) if tag == "aalt");
+        let mut emptied = Vec::new();
+        for (index, snippet) in self.features.iter_mut().enumerate() {
+            if !snippet.automatic || is_aalt(&snippet.kind) {
+                continue;
+            }
+            match &snippet.kind {
+                FeatureKind::Class => {
+                    snippet.content = automatic_features::filter_class(&snippet.content, &exports);
+                }
+                FeatureKind::Feature(tag) => {
+                    let (content, rules) =
+                        automatic_features::filter_feature(&snippet.content, &exports);
+                    if rules == 0 {
+                        debug!("automatic feature '{tag}' has no rule left for this instance");
+                        emptied.push(index);
+                    }
+                    snippet.content = content;
+                }
+                FeatureKind::Prefix(_) => (),
+            }
+        }
+        for index in emptied.into_iter().rev() {
+            self.features.remove(index);
+        }
+        let present: HashSet<SmolStr> = self
+            .features
+            .iter()
+            .filter(|snippet| !snippet.disabled)
+            .filter_map(|snippet| match &snippet.kind {
+                FeatureKind::Feature(tag) => Some(tag.clone()),
+                _ => None,
+            })
+            .collect();
+        self.features.retain_mut(|snippet| {
+            if !snippet.automatic || !is_aalt(&snippet.kind) {
+                return true;
+            }
+            let (content, left) =
+                automatic_features::filter_aalt(&snippet.content, &exports, &present);
+            snippet.content = content;
+            left > 0
+        });
     }
 
     /// Apply 'Remove Features': the features with these tags are not
@@ -6377,6 +6442,8 @@ impl Font {
             }
             for prefix in prefixes {
                 prefix.content = format!("# Prefix: {name}\n{code}");
+                // the instance's own code, which Glyphs leaves as it is
+                prefix.automatic = false;
             }
         }
     }
@@ -6401,6 +6468,8 @@ impl Font {
             };
             let newline = if code.ends_with('\n') { "" } else { "\n" };
             feature.content = format!("feature {tag} {{\n{code}{newline}}} {tag};");
+            // the instance's own code, which Glyphs leaves as it is
+            feature.automatic = false;
         }
     }
 
@@ -6505,6 +6574,13 @@ impl Font {
             {
                 component.name = to.clone();
             }
+        }
+        for class in self
+            .features
+            .iter_mut()
+            .filter(|snippet| snippet.automatic && snippet.kind == FeatureKind::Class)
+        {
+            class.content = automatic_features::rename_in_class(&class.content, from, to);
         }
         let renamed = HashMap::from([(from.clone(), to.clone())]);
         self.kerning_ltr.rename_glyphs(&renamed);
@@ -11568,6 +11644,65 @@ unitsPerEm = 1000;
             })
             .collect();
         assert_eq!(tags, vec!["liga"]);
+    }
+
+    /// The instance's features, as the code each compiles to.
+    fn automatic_code_after(params: &str) -> Vec<String> {
+        let glyphs: String = ["a", "a.ss01", "c.cv01"]
+            .iter()
+            .map(|name| {
+                format!(
+                    "{{ glyphname = \"{name}\"; layers = ({{ layerId = m01; width = 1; }}); }},"
+                )
+            })
+            .collect();
+        let mut font = Font::load_from_string(&format!(
+            r#"{{
+.formatVersion = 3;
+familyName = Test;
+fontMaster = ({{ id = m01; }});
+classes = (
+{{ automatic = 1; name = Letters; code = "a a.ss01 c.cv01"; }},
+{{ name = Manual; code = "c.cv01"; }}
+);
+features = (
+{{ automatic = 1; tag = aalt; code = "feature ss01;\nfeature cv01;\n"; }},
+{{ automatic = 1; tag = ss01; code = "sub a by a.ss01;\n"; }},
+{{ automatic = 1; tag = cv01; code = "sub a by c.cv01;\n"; }}
+);
+glyphs = ({glyphs});
+instances = ({{ name = Regular; customParameters = ({params}); }});
+unitsPerEm = 1000;
+}}"#
+        ))
+        .unwrap();
+        font.apply_instance_parameters(0);
+        font.features.iter().map(|f| f.content.clone()).collect()
+    }
+
+    #[test]
+    fn automatic_code_loses_the_glyphs_an_instance_removes() {
+        // as Glyphs writes its automatic code again for the instance; the
+        // class written by hand is left as it is, and fails as it does in
+        // Glyphs
+        assert_eq!(
+            automatic_code_after(r#"{ name = "Remove Glyphs"; value = ("*.cv01"); }"#),
+            vec![
+                "# automatic\n@Letters = [ a a.ss01\n];",
+                "@Manual = [ c.cv01\n];",
+                "feature aalt {\n# automatic\nfeature ss01;\n\n} aalt;",
+                "feature ss01 {\n# automatic\nsub a by a.ss01;\n\n} ss01;",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_moved_glyph_keeps_its_place_in_automatic_classes() {
+        let code =
+            automatic_code_after(r#"{ name = "Rename Glyphs"; value = ("c.cv01=c.ss02"); }"#);
+        assert_eq!(code[0], "# automatic\n@Letters = [ a a.ss01 c.ss02\n];");
+        // the rule naming the old name goes; Glyphs' generated cv01 has none
+        assert_eq!(code.len(), 4, "{code:#?}");
     }
 
     #[test]
