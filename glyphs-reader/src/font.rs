@@ -6300,6 +6300,9 @@ impl Font {
         self.replace_features(&feature_replacements);
         self.remove_features(&removed_features);
         let renames = self.expand_glyph_renames(&renames);
+        if !renames.is_empty() {
+            self.keep_removed_components(&removed_glyphs);
+        }
         self.rename_glyphs(&renames);
         self.reencode_glyphs(reencodings);
         // last, so that a name a rename swapped a drawing into is what goes
@@ -6592,6 +6595,78 @@ impl Font {
         }
         self.kerning_ltr.rename_glyphs(&new_names);
         self.kerning_rtl.rename_glyphs(&new_names);
+    }
+
+    /// Keep the drawing a component shows when the instance removes its glyph,
+    /// whatever 'Rename Glyphs' then does with the name.
+    ///
+    /// Glyphs decomposes such a component with the drawing its glyph had in
+    /// the source; the renames apply after. Marelle Baton's `dollar` uses
+    /// `S.cv01`, which the instance removes after swapping it with `S`: in
+    /// Glyphs' export `dollar` keeps the `S.cv01` drawing, now `S`, where by
+    /// name it would have the other one. Other components follow the name,
+    /// as [`Self::rename_glyphs`] says.
+    ///
+    /// Each such component is pointed at a copy of the glyph that doesn't
+    /// export, which is decomposed as every component of a glyph that doesn't
+    /// export is. The copy is made of copies too, so nothing a rename does
+    /// reaches the drawing.
+    fn keep_removed_components(&mut self, removed: &[SmolStr]) {
+        const SUFFIX: &str = ".removed-by-instance";
+        let is_removed = |name: &str| removed.iter().any(|pattern| wildcard_match(pattern, name));
+        let components = |glyph: &Glyph| -> Vec<SmolStr> {
+            glyph
+                .layers
+                .iter()
+                .chain(glyph.bracket_layers.iter())
+                .flat_map(Layer::components)
+                .map(|component| component.name.clone())
+                .collect()
+        };
+        // the removed glyphs other glyphs use, then all they are made of
+        let mut kept: BTreeSet<SmolStr> = self
+            .glyphs
+            .values()
+            .flat_map(components)
+            .filter(|name| is_removed(name) && self.glyphs.contains_key(name))
+            .collect();
+        let used = kept.clone();
+        let mut pending: Vec<SmolStr> = kept.iter().cloned().collect();
+        while let Some(name) = pending.pop() {
+            for part in components(&self.glyphs[&name]) {
+                if self.glyphs.contains_key(&part) && kept.insert(part.clone()) {
+                    pending.push(part);
+                }
+            }
+        }
+        let copy_name = |name: &SmolStr| SmolStr::from(format!("{name}{SUFFIX}"));
+        let point_at_copies = |glyph: &mut Glyph, names: &BTreeSet<SmolStr>| {
+            for shape in glyph
+                .layers
+                .iter_mut()
+                .chain(glyph.bracket_layers.iter_mut())
+                .flat_map(|layer| layer.shapes.iter_mut())
+            {
+                if let Shape::Component(component) = shape
+                    && names.contains(&component.name)
+                {
+                    component.name = copy_name(&component.name);
+                }
+            }
+        };
+        for glyph in self.glyphs.values_mut() {
+            point_at_copies(glyph, &used);
+        }
+        for name in &kept {
+            let mut copy = self.glyphs[name].clone();
+            point_at_copies(&mut copy, &kept);
+            copy.name = copy_name(name);
+            copy.export = false;
+            copy.unicode.clear();
+            copy.production_name = None;
+            self.glyph_order.push(copy.name.clone());
+            self.glyphs.insert(copy.name.clone(), copy);
+        }
     }
 
     /// Give the glyph `from` the name `to`, which no glyph has, in its place
@@ -11660,6 +11735,60 @@ unitsPerEm = 1000;
         assert!(font.glyphs["c.ss03"].export);
         assert_eq!(font.glyphs["c.ss03"].production_name, None);
         assert!(font.glyph_order.iter().all(|name| name != "c.cv01"));
+    }
+
+    // A component of a glyph the instance removes keeps the drawing it had in
+    // the source, as Glyphs decomposes it before renaming; other components
+    // follow the name.
+    #[test]
+    fn a_removed_glyphs_components_keep_their_drawing() {
+        let mut font = Font::load_from_string(
+            r#"{
+.formatVersion = 3;
+familyName = Test;
+fontMaster = ({ id = m01; });
+glyphs = (
+{ glyphname = S; layers = ({ layerId = m01; width = 1; }); },
+{ glyphname = S.cv01; layers = ({ layerId = m01; width = 2; shapes = ({ ref = bar; }); }); },
+{ glyphname = bar; layers = ({ layerId = m01; width = 3; }); },
+{ glyphname = bar.cv01; layers = ({ layerId = m01; width = 4; }); },
+{ glyphname = dollar; layers = ({ layerId = m01; width = 5; shapes = ({ ref = S.cv01; }); }); },
+{ glyphname = Scaron; layers = ({ layerId = m01; width = 6; shapes = ({ ref = S; }); }); }
+);
+instances = ({ name = Regular; customParameters = (
+{ name = "Rename Glyphs"; value = ("*.cv01=*"); },
+{ name = "Remove Glyphs"; value = ("*.cv01"); }
+); });
+unitsPerEm = 1000;
+}"#,
+        )
+        .unwrap();
+        font.apply_instance_parameters(0);
+        let refs = |name: &str| -> Vec<SmolStr> {
+            font.glyphs[name].layers[0]
+                .components()
+                .map(|c| c.name.clone())
+                .collect()
+        };
+        // dollar keeps S.cv01 as the source drew it: width 2, made of bar
+        // (width 3), not of what bar is after the swap
+        assert_eq!(refs("dollar"), ["S.cv01.removed-by-instance"]);
+        let kept = &font.glyphs["S.cv01.removed-by-instance"];
+        assert!(!kept.export);
+        assert_eq!(kept.layers[0].width, 2.0);
+        assert_eq!(
+            refs("S.cv01.removed-by-instance"),
+            ["bar.removed-by-instance"]
+        );
+        assert_eq!(font.glyphs["bar.removed-by-instance"].layers[0].width, 3.0);
+        assert!(
+            font.glyph_order
+                .iter()
+                .any(|n| n == "bar.removed-by-instance")
+        );
+        // Scaron follows the name S, which now has S.cv01's drawing
+        assert_eq!(refs("Scaron"), ["S"]);
+        assert_eq!(font.glyphs["S"].layers[0].width, 2.0);
     }
 
     #[test]
