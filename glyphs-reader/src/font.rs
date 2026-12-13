@@ -6598,14 +6598,18 @@ impl Font {
     }
 
     /// Keep the drawing a component shows when the instance removes its glyph,
-    /// whatever 'Rename Glyphs' then does with the name.
+    /// one that exports in the source, whatever 'Rename Glyphs' then does
+    /// with the name.
     ///
     /// Glyphs decomposes such a component with the drawing its glyph had in
     /// the source; the renames apply after. Marelle Baton's `dollar` uses
     /// `S.cv01`, which the instance removes after swapping it with `S`: in
     /// Glyphs' export `dollar` keeps the `S.cv01` drawing, now `S`, where by
-    /// name it would have the other one. Other components follow the name,
-    /// as [`Self::rename_glyphs`] says.
+    /// name it would have the other one. A glyph that doesn't export is not
+    /// one the instance removes: its components are decomposed later, by
+    /// name, like every other component ([`Self::rename_glyphs`]). Marelle
+    /// 2's `Q.ss01.ss02` shows the parts its names hold after the swap,
+    /// though the instance also lists them in 'Remove Glyphs'.
     ///
     /// Each such component is pointed at a copy of the glyph that doesn't
     /// export, which is decomposed as every component of a glyph that doesn't
@@ -6628,7 +6632,7 @@ impl Font {
             .glyphs
             .values()
             .flat_map(components)
-            .filter(|name| is_removed(name) && self.glyphs.contains_key(name))
+            .filter(|name| is_removed(name) && self.glyphs.get(name).is_some_and(|g| g.export))
             .collect();
         let used = kept.clone();
         let mut pending: Vec<SmolStr> = kept.iter().cloned().collect();
@@ -11753,6 +11757,9 @@ glyphs = (
 { glyphname = bar; layers = ({ layerId = m01; width = 3; }); },
 { glyphname = bar.cv01; layers = ({ layerId = m01; width = 4; }); },
 { glyphname = dollar; layers = ({ layerId = m01; width = 5; shapes = ({ ref = S.cv01; }); }); },
+{ glyphname = _part; export = 0; layers = ({ layerId = m01; width = 7; }); },
+{ glyphname = _part.cv01; export = 0; layers = ({ layerId = m01; width = 8; }); },
+{ glyphname = lig; layers = ({ layerId = m01; width = 9; shapes = ({ ref = _part.cv01; }); }); },
 { glyphname = Scaron; layers = ({ layerId = m01; width = 6; shapes = ({ ref = S; }); }); }
 );
 instances = ({ name = Regular; customParameters = (
@@ -11789,6 +11796,10 @@ unitsPerEm = 1000;
         // Scaron follows the name S, which now has S.cv01's drawing
         assert_eq!(refs("Scaron"), ["S"]);
         assert_eq!(font.glyphs["S"].layers[0].width, 2.0);
+        // _part.cv01 doesn't export, so it isn't one the instance removes:
+        // lig follows the name, which now has _part's drawing
+        assert_eq!(refs("lig"), ["_part.cv01"]);
+        assert_eq!(font.glyphs["_part.cv01"].layers[0].width, 7.0);
     }
 
     #[test]
