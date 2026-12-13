@@ -196,6 +196,13 @@ pub struct CustomParameters {
     /// The glyphs 'Remove Glyphs' leaves out of an instance, every copy of
     /// the parameter's in order: names, or patterns with `*` wildcards.
     pub remove_glyphs: Vec<SmolStr>,
+    /// The glyphs 'Decompose Glyphs' turns into plain outlines in an
+    /// instance, every copy of the parameter's in order.
+    pub decompose_glyphs: Vec<SmolStr>,
+    /// 'Keep Transformed Components': whether a static TrueType instance keeps
+    /// its scaled, rotated or flipped components, which Glyphs otherwise
+    /// decomposes.
+    pub keep_transformed_components: Option<bool>,
     /// The tags of the features 'Remove Features' leaves out of an instance.
     pub remove_features: Vec<SmolStr>,
     /// The feature tag and new code of each 'Replace Feature', in order.
@@ -1866,6 +1873,13 @@ impl RawCustomParameters {
                     Some(names) => params.remove_glyphs.extend(names),
                     None => log::warn!("bad 'Remove Glyphs', ignored: {value:?}"),
                 },
+                "Decompose Glyphs" => match value.as_vec_of_string() {
+                    Some(names) => params.decompose_glyphs.extend(names),
+                    None => log::warn!("bad 'Decompose Glyphs', ignored: {value:?}"),
+                },
+                "Keep Transformed Components" => {
+                    add_and_report_issues!(keep_transformed_components, Plist::as_bool)
+                }
                 // a list of tags, or (as glyphsLib also reads it) one tag
                 "Remove Features" => match value
                     .as_str()

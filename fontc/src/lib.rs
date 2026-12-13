@@ -3521,6 +3521,45 @@ mod tests {
         }
     }
 
+    // Glyphs decomposes a static TrueType instance's transformed components,
+    // unless 'Keep Transformed Components' says not to, and the glyphs
+    // 'Decompose Glyphs' names. A flipped component kept as one cuts a hole
+    // where it overlaps another (FG-395).
+    #[rstest]
+    #[case::glyphs_default("Regular", false, true)]
+    #[case::kept("Kept", true, false)]
+    fn glyphs_static_instance_decomposes_like_glyphs(
+        #[case] instance: &str,
+        #[case] arrow_kept: bool,
+        #[case] bars_decomposed: bool,
+    ) {
+        let mut result = TestCompile::new_with_source_options(
+            "glyphs3/DecomposeInstanceComponents.glyphs",
+            &SourceOptions {
+                instance: Some(format!("Test {instance}")),
+                ..Default::default()
+            },
+            |options| options,
+        );
+        result.run();
+        let composite = |name: &str| matches!(result.read_be_glyph(name), RawGlyph::Composite(_));
+        assert_eq!(composite("arrowupdn"), arrow_kept, "arrowupdn");
+        assert_eq!(composite("twobars"), !bars_decomposed, "twobars");
+        if !arrow_kept {
+            // Both arrows (100000 units each) run the same way, so the
+            // 62500 where they overlap stays ink: 137500. Kept reversed,
+            // the overlap would cancel, leaving 75000.
+            let glyph = result.read_ir_glyph("arrowupdn");
+            let ink: f64 = glyph
+                .default_instance()
+                .contours
+                .iter()
+                .map(kurbo::Shape::area)
+                .sum();
+            assert_eq!(ink.abs(), 137500.0);
+        }
+    }
+
     fn compile_color_instance(instance: &str, flavor_otf: bool) -> TestCompile {
         let mut result = TestCompile::new_with_source_options(
             "glyphs3/ColorExportParameters.glyphs",
