@@ -239,6 +239,16 @@ impl Source for GlyphsIrSource {
         {
             flags.set(Flags::PROPAGATE_ANCHORS, true);
         }
+        // Glyphs decomposes a static TrueType instance's scaled, rotated and
+        // flipped components unless the instance says to keep them. A flipped
+        // component kept as one runs the wrong way, and cuts a hole where it
+        // overlaps another (FG-395). CFF has no components to keep.
+        // https://handbook.glyphsapp.com/custom-parameter-descriptions/
+        if let Some(instance) = self.font_info.export()
+            && instance.custom_parameters.keep_transformed_components != Some(true)
+        {
+            flags.set(Flags::DECOMPOSE_TRANSFORMED_COMPONENTS, true);
+        }
         flags
     }
 
@@ -785,6 +795,29 @@ fn decompose_components_from_user_data(
     scope
 }
 
+/// Add the glyphs an instance's 'Decompose Glyphs' names to the glyphs the
+/// source's filters already decompose.
+fn with_decomposed_glyphs(scope: Option<FilterScope>, names: &[SmolStr]) -> Option<FilterScope> {
+    if names.is_empty() {
+        return scope;
+    }
+    let names = names.iter().map(|n| GlyphName::from(n.as_str()));
+    Some(match scope {
+        None => FilterScope::Include(names.collect()),
+        Some(FilterScope::All) => FilterScope::All,
+        Some(FilterScope::Include(mut included)) => {
+            included.extend(names);
+            FilterScope::Include(included)
+        }
+        Some(FilterScope::Exclude(mut excluded)) => {
+            for name in names {
+                excluded.remove(&name);
+            }
+            FilterScope::Exclude(excluded)
+        }
+    })
+}
+
 fn plist_to_feature_writer_option(key: &str, value: &Plist) -> FeatureWriterOptionValue {
     match value {
         // glyphs plist has no boolean type: booleans round-trip as integers. The
@@ -1282,6 +1315,10 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
 
         if let Some(instance) = export {
             let cp = &instance.custom_parameters;
+            static_metadata.misc.decompose_components = with_decomposed_glyphs(
+                static_metadata.misc.decompose_components.take(),
+                &cp.decompose_glyphs,
+            );
             // Classes remain meaningful after StaticMetadata removes point axes.
             // Glyphs.app exports the instance's own classes, whatever its
             // location and the axis mappings; glyphsLib derives them from
@@ -2922,6 +2959,10 @@ impl Work<Context, WorkId, Error> for ColorPaletteWork {
 
     #[tracing::instrument(name = "glyphs2fontir::ColorPaletteWork::exec", skip_all)]
     fn exec(&self, context: &Context) -> Result<(), Error> {
+        // CPAL goes with COLR; an SVG table names its colors itself
+        if !self.font_info.color_output.colr {
+            return Ok(());
+        }
         // Directly declared palette(s), preferring master to global
         let mut palettes = if let Some(declared_palettes) = self.font_info.font.color_palettes() {
             declared_palettes
@@ -3048,12 +3089,17 @@ impl Work<Context, WorkId, Error> for ColorGlyphsWork {
         if self.font_info.color_glyphs.is_empty() {
             return Ok(());
         }
+        let output = self.font_info.color_output;
         let mut graph = ColorGlyphs {
             base_glyphs: IndexMap::with_capacity(self.font_info.color_glyphs.len()),
             clip_boxes: BTreeMap::new(),
+            svg: output
+                .svg_palette
+                .map(|palette| crate::svg::svg_glyphs(&self.font_info, palette)),
         };
         let palette = self.font_info.font.default_palette();
-        for (glyph_name, split_glyph_names) in self.font_info.color_glyphs.iter() {
+        let colr_glyphs = self.font_info.color_glyphs.iter().filter(|_| output.colr);
+        for (glyph_name, split_glyph_names) in colr_glyphs {
             let color_glyph = self.get_glyph(glyph_name);
 
             // Both single glyphs and split glyphs have 1..N shapes with the same paint
@@ -3077,6 +3123,9 @@ impl Work<Context, WorkId, Error> for ColorGlyphsWork {
             graph
                 .base_glyphs
                 .insert(color_glyph.name.clone().into(), paint);
+        }
+        if graph.base_glyphs.is_empty() && graph.svg.is_none() {
+            return Ok(());
         }
         context.paint_graph.set(graph);
         Ok(())
@@ -6147,6 +6196,80 @@ unitsPerEm = 1000;
         );
     }
 
+    const DECOMPOSING_INSTANCES: &str = r#"{
+.formatVersion = 3;
+familyName = Test;
+fontMaster = ({ id = m01; });
+glyphs = (
+{ glyphname = a; layers = ({ layerId = m01; width = 1; }); },
+{ glyphname = b; layers = ({ layerId = m01; width = 1; }); },
+{ glyphname = c; layers = ({ layerId = m01; width = 1; }); }
+);
+instances = (
+{ name = Regular; customParameters = (
+{ name = "Decompose Glyphs"; value = (a); },
+{ name = "Decompose Glyphs"; value = (b); }
+); },
+{ name = Kept; customParameters = ({ name = "Keep Transformed Components"; value = 1; }); }
+);
+unitsPerEm = 1000;
+}"#;
+
+    // Glyphs decomposes a static TrueType instance's transformed components
+    // unless it is told to keep them; a variable font keeps them.
+    #[test]
+    fn a_static_instance_decomposes_transformed_components() {
+        let decomposes = |instance: Option<&str>| {
+            GlyphsIrSource::new_from_memory(DECOMPOSING_INSTANCES, instance)
+                .unwrap()
+                .compilation_flags()
+                .contains(Flags::DECOMPOSE_TRANSFORMED_COMPONENTS)
+        };
+        assert!(decomposes(Some("Test Regular")));
+        assert!(!decomposes(Some("Test Kept")));
+        let variable = GlyphsIrSource::new(&glyphs3_dir().join("WghtVar.glyphs"), None, &[])
+            .unwrap()
+            .compilation_flags();
+        assert!(!variable.contains(Flags::DECOMPOSE_TRANSFORMED_COMPONENTS));
+    }
+
+    #[test]
+    fn decompose_glyphs_names_the_glyphs_to_decompose() {
+        let source =
+            GlyphsIrSource::new_from_memory(DECOMPOSING_INSTANCES, Some("Test Regular")).unwrap();
+        let (_, context) = build_static_metadata_from(source, Context::new_root(Flags::default()));
+        assert_eq!(
+            context.static_metadata.get().misc.decompose_components,
+            Some(FilterScope::Include(["a", "b"].map(GlyphName::from).into()))
+        );
+        let source =
+            GlyphsIrSource::new_from_memory(DECOMPOSING_INSTANCES, Some("Test Kept")).unwrap();
+        let (_, context) = build_static_metadata_from(source, Context::new_root(Flags::default()));
+        assert_eq!(
+            context.static_metadata.get().misc.decompose_components,
+            None
+        );
+    }
+
+    #[test]
+    fn decompose_glyphs_adds_to_the_source_filters() {
+        let names = [SmolStr::new("a"), SmolStr::new("b")];
+        let set = |n: &[&str]| n.iter().map(|n| GlyphName::from(*n)).collect();
+        assert_eq!(
+            with_decomposed_glyphs(Some(FilterScope::Include(set(&["c"]))), &names),
+            Some(FilterScope::Include(set(&["a", "b", "c"])))
+        );
+        assert_eq!(
+            with_decomposed_glyphs(Some(FilterScope::Exclude(set(&["a", "c"]))), &names),
+            Some(FilterScope::Exclude(set(&["c"])))
+        );
+        assert_eq!(
+            with_decomposed_glyphs(Some(FilterScope::All), &names),
+            Some(FilterScope::All)
+        );
+        assert_eq!(with_decomposed_glyphs(None, &[]), None);
+    }
+
     #[test]
     fn propagate_anchors_governed_by_custom_param_not_filters() {
         let flags = |file: &str| {
@@ -6688,7 +6811,8 @@ instances = (
             [
                 "# Prefix: Lookups\nlookup A { sub a by b; } A;",
                 "# Prefix: Lookups\nlookup B { sub b by c; } B;",
-                "feature liga {\n# automatic\nsub f i by f_i;\n} liga;",
+                // the automatic liga names glyphs this font doesn't have, so
+                // the instance's (as Glyphs writes it again) has no rule
                 "feature liga {\nsub f l by f_l;\n} liga;",
                 "feature smcp {\nsub a by a.sc;\n} smcp;",
             ]

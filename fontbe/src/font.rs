@@ -43,6 +43,7 @@ const TABLES_TO_MERGE: &[(WorkId, Tag)] = &[
     (WorkId::Cmap, Cmap::TAG),
     (WorkId::Colr, Colr::TAG),
     (WorkId::Cpal, Cpal::TAG),
+    (WorkId::Svg, Tag::new(b"SVG ")),
     (WorkId::Fvar, Fvar::TAG),
     (WorkId::Head, Head::TAG),
     (WorkId::Hhea, Hhea::TAG),
@@ -76,6 +77,7 @@ fn has(context: &Context, id: WorkId) -> bool {
         WorkId::Cmap => context.cmap.try_get().is_some(),
         WorkId::Colr => context.colr.try_get().is_some(),
         WorkId::Cpal => context.cpal.try_get().is_some(),
+        WorkId::Svg => context.svg.try_get().is_some(),
         WorkId::Fvar => context.fvar.try_get().is_some(),
         WorkId::Head => context.head.try_get().is_some(),
         WorkId::Hhea => context.hhea.try_get().is_some(),
@@ -118,6 +120,7 @@ fn bytes_for(context: &Context, id: WorkId) -> Result<Option<Vec<u8>>, Error> {
         WorkId::Cmap => Some(to_bytes(context.cmap.get().as_ref())?),
         WorkId::Colr => Some(to_bytes(context.colr.get().as_ref())?),
         WorkId::Cpal => Some(to_bytes(context.cpal.get().as_ref())?),
+        WorkId::Svg => Some(context.svg.get().to_vec()),
         WorkId::Fvar => Some(to_bytes(context.fvar.get().as_ref())?),
         WorkId::Head => Some(to_bytes(context.head.get().as_ref())?),
         WorkId::Hhea => Some(to_bytes(context.hhea.get().as_ref())?),
@@ -159,6 +162,7 @@ impl Work<Context, AnyWorkId, Error> for FontWork {
             .variant(WorkId::Cmap)
             .variant(WorkId::Colr)
             .variant(WorkId::Cpal)
+            .variant(WorkId::Svg)
             .variant(WorkId::Fvar)
             .variant(WorkId::Head)
             .variant(WorkId::Hhea)

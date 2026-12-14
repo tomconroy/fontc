@@ -2890,6 +2890,39 @@ pub struct ColorGlyphs {
     pub base_glyphs: IndexMap<GlyphName, Paint>,
     /// Explicit static clipping rectangles in font units.
     pub clip_boxes: BTreeMap<GlyphName, Rect>,
+    /// The glyphs to draw in an [SVG](https://learn.microsoft.com/en-us/typography/opentype/spec/svg)
+    /// table, when the source asks for one.
+    #[serde(default)]
+    pub svg: Option<SvgGlyphs>,
+}
+
+/// The SVG table's documents: one per glyph, each a list of filled paths.
+///
+/// Glyphs exports an instance's color layers this way when it sets
+/// `Export SVG Table`. The paths name glyphs, whose outlines the backend
+/// draws, rather than carrying outlines, so they draw what the font's own
+/// glyphs draw.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SvgGlyphs {
+    /// Each glyph's paths, back to front.
+    pub glyphs: IndexMap<GlyphName, Vec<SvgPath>>,
+}
+
+/// One `<path>` of an SVG glyph: the outlines of some glyphs, in one fill.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SvgPath {
+    pub fill: SvgFill,
+    /// The glyphs drawn, each with its transform; their components are
+    /// drawn too.
+    pub parts: Vec<(GlyphName, Affine)>,
+}
+
+/// The fill of an [`SvgPath`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub enum SvgFill {
+    Color(Color),
+    /// The text color, for a glyph's foreground.
+    CurrentColor,
 }
 
 /// <https://learn.microsoft.com/en-us/typography/opentype/spec/colr#paint-tables>

@@ -881,10 +881,46 @@ pub(crate) struct FontInfo {
     pub axes: fontdrasil::types::Axes,
     /// Name of glyph : color glyphs split from it, if any
     pub color_glyphs: IndexMap<SmolStr, Vec<SmolStr>>,
+    /// Where the color layers go: COLR, an SVG table, both or neither.
+    pub color_output: ColorOutput,
     /// The kern-group partition, lazily derived once by the
     /// `FontInfo::kern_groups` accessor; per-glyph attributes make it
     /// font-global, unlike UFO sources' per-master groups.
     pub kern_groups: OnceLock<BTreeMap<ir::KernGroup, BTreeSet<GlyphName>>>,
+}
+
+/// Where a font's color layers go, as the instance built sets it.
+///
+/// Glyphs writes them to COLR and CPAL unless the instance turns that off
+/// (`Export COLR Table` or `Color Layers to COLR` off), and to an SVG table
+/// when it turns that on (`Export SVG Table` or `Color Layers to SVG`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ColorOutput {
+    pub colr: bool,
+    /// The palette an SVG table draws with, when there is one.
+    pub svg_palette: Option<usize>,
+}
+
+impl Default for ColorOutput {
+    fn default() -> Self {
+        ColorOutput {
+            colr: true,
+            svg_palette: None,
+        }
+    }
+}
+
+impl ColorOutput {
+    fn of_instance(params: &glyphs_reader::CustomParameters) -> Self {
+        let colr =
+            params.export_colr_table != Some(false) && params.color_layers_to_colr != Some(false);
+        let svg = params.export_svg_table == Some(true) || params.color_layers_to_svg == Some(true);
+        ColorOutput {
+            colr,
+            svg_palette: svg
+                .then(|| params.color_palette_for_svg.unwrap_or_default().max(0) as usize),
+        }
+    }
 }
 
 impl FontInfo {
@@ -963,7 +999,20 @@ impl FontInfo {
             .map(|(id, pos)| (id.clone(), pos.clone()))
             .collect();
 
-        let (font, color_glyphs) = split_color_glyphs(font)?;
+        let color_output = export_index
+            .map(|index| ColorOutput::of_instance(&font.instances[index].custom_parameters))
+            .unwrap_or_default();
+        let (mut font, color_glyphs) = split_color_glyphs(font)?;
+        if !color_output.colr {
+            // a palette layer's glyph is only ever a COLR layer: without
+            // COLR it stays out of the font, as in Glyphs' exports, and an
+            // SVG table draws it in its base glyph's document
+            for name in color_glyphs.values().flatten() {
+                if let Some(glyph) = font.glyphs.get_mut(name) {
+                    glyph.export = false;
+                }
+            }
+        }
 
         Ok(FontInfo {
             font,
@@ -973,6 +1022,7 @@ impl FontInfo {
             locations,
             axes,
             color_glyphs,
+            color_output,
             kern_groups: OnceLock::new(),
         })
     }

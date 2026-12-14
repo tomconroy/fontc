@@ -745,6 +745,7 @@ mod tests {
             BeWorkIdentifier::Cmap.into(),
             BeWorkIdentifier::Colr.into(),
             BeWorkIdentifier::Cpal.into(),
+            BeWorkIdentifier::Svg.into(),
             BeWorkIdentifier::Font.into(),
             BeWorkIdentifier::Fvar.into(),
             BeWorkIdentifier::Gasp.into(),
@@ -3518,6 +3519,249 @@ mod tests {
             assert_eq!(categories.get(mark), Some(&GlyphClassDef::Mark), "{mark}");
             assert_eq!(categories.get(format!("{mark}.color0").as_str()), None);
         }
+    }
+
+    // Glyphs decomposes a static TrueType instance's transformed components,
+    // unless 'Keep Transformed Components' says not to, and the glyphs
+    // 'Decompose Glyphs' names. A flipped component kept as one cuts a hole
+    // where it overlaps another (FG-395).
+    #[rstest]
+    #[case::glyphs_default("Regular", false, true)]
+    #[case::kept("Kept", true, false)]
+    fn glyphs_static_instance_decomposes_like_glyphs(
+        #[case] instance: &str,
+        #[case] arrow_kept: bool,
+        #[case] bars_decomposed: bool,
+    ) {
+        let mut result = TestCompile::new_with_source_options(
+            "glyphs3/DecomposeInstanceComponents.glyphs",
+            &SourceOptions {
+                instance: Some(format!("Test {instance}")),
+                ..Default::default()
+            },
+            |options| options,
+        );
+        result.run();
+        let composite = |name: &str| matches!(result.read_be_glyph(name), RawGlyph::Composite(_));
+        assert_eq!(composite("arrowupdn"), arrow_kept, "arrowupdn");
+        assert_eq!(composite("twobars"), !bars_decomposed, "twobars");
+        if !arrow_kept {
+            // Both arrows (100000 units each) run the same way, so the
+            // 62500 where they overlap stays ink: 137500. Kept reversed,
+            // the overlap would cancel, leaving 75000.
+            let glyph = result.read_ir_glyph("arrowupdn");
+            let ink: f64 = glyph
+                .default_instance()
+                .contours
+                .iter()
+                .map(kurbo::Shape::area)
+                .sum();
+            assert_eq!(ink.abs(), 137500.0);
+        }
+    }
+
+    /// One glyph of a static TrueType export: advance, bounds, composite.
+    type ExportedGlyph = (u16, [i32; 4], bool);
+
+    /// Glyphs' own TrueType export of an instance of glyphs3/FG396Oracle.glyphs
+    /// (`version` "g35" or "g41"), by glyph name in the font.
+    fn glyphs_app_export(version: &str, instance: &str) -> BTreeMap<String, ExportedGlyph> {
+        let path = testdata_dir().join("glyphs3/FG396Oracle-glyphs-exports.txt");
+        let text = fs::read_to_string(path).unwrap();
+        let header = format!("== FG396Oracle-{instance}.{version}.ttf");
+        let mut lines = text.lines().skip_while(|line| *line != header).skip(1);
+        let mut glyphs = BTreeMap::new();
+        for line in lines.by_ref().take_while(|line| line.starts_with("  ")) {
+            // `  name  adv 600 bounds [100, 0, 500, 700] outline c1`
+            let (name, rest) = line.trim().split_once(' ').unwrap();
+            let advance = rest.split_whitespace().nth(1).unwrap().parse().unwrap();
+            let bounds = &rest[rest.find('[').unwrap() + 1..rest.find(']').unwrap()];
+            let bounds: Vec<i32> = bounds.split(", ").map(|v| v.parse().unwrap()).collect();
+            let composite = rest.contains(" composite ");
+            glyphs.insert(
+                name.to_string(),
+                (advance, bounds.try_into().unwrap(), composite),
+            );
+        }
+        assert!(!glyphs.is_empty(), "no {header}");
+        glyphs
+    }
+
+    // Each instance of a synthetic source built as Glyphs builds it, checked
+    // against Glyphs 3.5's own TrueType export of it, glyph by glyph: the
+    // components Glyphs aligns again, the drawing a renamed component shows,
+    // and what a static TrueType decomposes. Where Glyphs 3.5 and 4.1
+    // disagree the test says which one fontc follows.
+    #[rstest]
+    #[case("Regular")]
+    #[case("Renamed")]
+    #[case("RenamedSS")]
+    #[case("RenamedRemoved")]
+    #[case("Kept")]
+    fn glyphs_static_instance_builds_what_glyphs_exports(#[case] instance: &str) {
+        let mut result = TestCompile::new_with_source_options(
+            "glyphs3/FG396Oracle.glyphs",
+            &SourceOptions {
+                instance: Some(format!("FG396Oracle {instance}")),
+                ..Default::default()
+            },
+            |options| options,
+        );
+        result.run();
+        let font = result.font();
+        let post = font.post().unwrap();
+        let glyf = font.glyf().unwrap();
+        let loca = font.loca(None).unwrap();
+        let hmtx = font.hmtx().unwrap();
+        let mut ours = BTreeMap::new();
+        for gid in 0..font.maxp().unwrap().num_glyphs() {
+            let gid = GlyphId16::new(gid);
+            let name = post.glyph_name(gid).unwrap().to_string();
+            if name == ".notdef" || name == "space" {
+                continue;
+            }
+            let glyph = loca.get_glyf(gid.into(), &glyf).unwrap().unwrap();
+            let bounds =
+                [glyph.x_min(), glyph.y_min(), glyph.x_max(), glyph.y_max()].map(i32::from);
+            let composite = matches!(glyph, write_fonts::read::tables::glyf::Glyph::Composite(_));
+            ours.insert(name, (hmtx.advance(gid.into()).unwrap(), bounds, composite));
+        }
+        let g35 = glyphs_app_export("g35", instance);
+        let g41 = glyphs_app_export("g41", instance);
+        assert_eq!(
+            ours.keys().collect::<Vec<_>>(),
+            g35.keys().collect::<Vec<_>>(),
+            "the glyphs"
+        );
+        for (name, &(advance, bounds, composite)) in &g35 {
+            let mut expected = (advance, bounds, composite);
+            // Glyphs 3.5 puts a turned copy of a glyph it doesn't align
+            // 800 units low, its own `pos` y lost; 4.1 and fontc keep it
+            if name.starts_with("pipeR.case.") {
+                expected.1 = g41[name].1;
+            }
+            // Glyphs decomposes a glyph made of the same component twice, the
+            // copies overlapping, even with Keep Transformed Components; fontc
+            // keeps a composite unless a component is transformed. The
+            // outlines are the same.
+            if name == "uni21C8" || (instance == "Kept" && name == "arrowupdn") {
+                expected.2 = ours[name].2;
+            }
+            assert_eq!(ours[name], expected, "{instance}: {name}");
+        }
+        // Glyphs 4.1 gives an aligned `.case` glyph that a rename made zero
+        // advance, its drawing moved half its width left; fontc follows 3.5
+        if instance == "Renamed" {
+            assert_eq!(g41["pipe.case"].0, 0);
+            assert_eq!(ours["pipe.case"].0, 600);
+        }
+    }
+
+    fn compile_color_instance(instance: &str, flavor_otf: bool) -> TestCompile {
+        let mut result = TestCompile::new_with_source_options(
+            "glyphs3/ColorExportParameters.glyphs",
+            &SourceOptions {
+                instance: Some(format!("Test {instance}")),
+                ..Default::default()
+            },
+            |mut options| {
+                if flavor_otf {
+                    options.flags.set(Flags::CFF_OUTLINES, true);
+                    options.flags.set(Flags::DECOMPOSE_COMPONENTS, true);
+                }
+                options
+            },
+        );
+        result.run();
+        result
+    }
+
+    /// Each glyph's SVG document, by name.
+    fn svg_documents(result: &TestCompile) -> BTreeMap<String, String> {
+        let font = result.font();
+        let svg = font.svg().unwrap();
+        result
+            .fe_context
+            .glyph_order
+            .get()
+            .iter()
+            .filter_map(|(gid, name)| {
+                svg.glyph_data(gid.into())
+                    .map(|data| (name.to_string(), String::from_utf8(data.to_vec()).unwrap()))
+            })
+            .collect()
+    }
+
+    fn fills(document: &str) -> Vec<&str> {
+        document
+            .split("<path ")
+            .skip(1)
+            .map(|path| path.split(" d=").next().unwrap())
+            .collect()
+    }
+
+    // An instance that turns COLR off and SVG on gets an SVG table as Glyphs
+    // exports it, and neither COLR nor CPAL nor the palette layers' glyphs.
+    #[rstest]
+    #[case::ttf(false)]
+    #[case::otf(true)]
+    fn an_instance_can_draw_its_color_layers_in_an_svg_table(#[case] otf: bool) {
+        let result = compile_color_instance("Svg", otf);
+        let font = result.font();
+        for tag in [b"COLR", b"CPAL"] {
+            assert!(font.table_data(Tag::new(tag)).is_none(), "{tag:?}");
+        }
+        assert!(!result.contains_glyph("A.color0"));
+        assert!(!result.contains_glyph("A.color1"));
+        let documents = svg_documents(&result);
+        assert_eq!(
+            documents.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["A", "Adot", "dot"],
+            "a glyph whose name starts with _ has no document"
+        );
+        let gid = result.get_gid("A").to_u32();
+        assert!(
+            documents["A"].starts_with(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" id="glyph{gid}"><path "#
+            )),
+            "{}",
+            documents["A"]
+        );
+        let blue = r##"fill="#0000FF" fill-opacity="0.5019607843137255""##;
+        assert_eq!(fills(&documents["A"]), vec![blue, r#"fill="currentColor""#]);
+        // a composite draws its color component's layers and its other
+        // components in the text color
+        assert_eq!(
+            fills(&documents["Adot"]),
+            vec![blue, r#"fill="currentColor""#, r#"fill="currentColor""#]
+        );
+        assert_eq!(fills(&documents["dot"]), vec![r#"fill="currentColor""#]);
+        // y points down; dot's square moved 10 right, as the component says
+        assert!(
+            documents["Adot"].contains("260,-500"),
+            "{}",
+            documents["Adot"]
+        );
+    }
+
+    #[test]
+    fn an_instance_can_turn_color_off() {
+        let result = compile_color_instance("Plain", true);
+        let font = result.font();
+        for tag in [b"COLR", b"CPAL", b"SVG "] {
+            assert!(font.table_data(Tag::new(tag)).is_none(), "{tag:?}");
+        }
+        assert!(!result.contains_glyph("A.color0"));
+    }
+
+    #[test]
+    fn an_instance_without_color_parameters_has_colr() {
+        let result = compile_color_instance("Colr", false);
+        let font = result.font();
+        assert!(font.table_data(Tag::new(b"COLR")).is_some());
+        assert!(font.table_data(Tag::new(b"CPAL")).is_some());
+        assert!(font.table_data(Tag::new(b"SVG ")).is_none());
+        assert!(result.contains_glyph("A.color0"));
     }
 
     // Glyphs.app zeroes the advance of a nonspacing mark's color layer glyphs
