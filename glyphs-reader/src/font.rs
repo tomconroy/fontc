@@ -1540,6 +1540,48 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
     rest.len() >= last.len() && rest.ends_with(last)
 }
 
+/// Whether Glyphs aligns the component `component` that is the glyph
+/// `glyph`'s only shape; see `Font::realign_components`.
+fn lone_component_aligns(glyph: &str, component: &str, category: Option<Category>) -> bool {
+    let case_of = |name: &str| {
+        name.rsplit_once('.')
+            .filter(|(stem, suffix)| !stem.is_empty() && *suffix == "case")
+            .map(|(stem, _)| stem.to_string())
+    };
+    match case_of(glyph) {
+        Some(stem) if stem == component || case_of(component).is_some() => true,
+        _ => category == Some(Category::Letter),
+    }
+}
+
+/// Where `component` attaches by anchors to the components placed before
+/// it: the anchor it goes on, and its own anchor that goes there, before
+/// its transform.
+fn attachment(
+    component: &Component,
+    base: &Layer,
+    placed: &HashMap<SmolStr, Point>,
+) -> Option<(Point, Point)> {
+    let own = |name: &str| {
+        base.anchors
+            .iter()
+            .find(|anchor| anchor.name == name)
+            .map(|anchor| anchor.pos)
+    };
+    if let Some(wanted) = &component.anchor {
+        let target = placed.get(wanted)?;
+        let stem = wanted
+            .rsplit_once('_')
+            .map_or(wanted.as_str(), |(stem, _)| stem);
+        let pos = own(&format!("_{wanted}")).or_else(|| own(&format!("_{stem}")))?;
+        return Some((*target, pos));
+    }
+    base.anchors.iter().find_map(|anchor| {
+        let target = placed.get(anchor.name.strip_prefix('_')?)?;
+        Some((*target, anchor.pos))
+    })
+}
+
 /// What the `*` of a `{prefix}*{suffix}` pattern matches in `name`, if the
 /// pattern matches it; never empty.
 fn wildcard_stem<'a>(name: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
@@ -2366,6 +2408,8 @@ struct RawShape {
     // for components, an optional name to rename an anchor
     // on the target glyph during anchor propagation
     anchor: Option<SmolStr>,
+    // for components, -1 when automatic alignment is off
+    alignment: Option<i64>,
     transform: Option<String>, // v2
     pos: Vec<f64>,             // v3
     angle: Option<f64>,        // v3
@@ -2795,6 +2839,10 @@ pub struct Component {
     #[fromplist(alt_name = "piece")]
     pub smart_component_values: BTreeMap<SmolStr, f64>,
     pub attributes: ShapeAttributes,
+    /// The component's `alignment` in the source: `-1` turns Glyphs'
+    /// automatic alignment off for it; otherwise Glyphs decides (see
+    /// `Font::realign_components`).
+    pub alignment: Option<i64>,
 }
 
 impl PartialEq for Component {
@@ -4644,6 +4692,7 @@ impl RawShape {
                 anchor: from.anchor,
                 attributes,
                 smart_component_values: from.piece,
+                alignment: from.alignment,
             })
         } else {
             // no ref; presume it's a path
@@ -6287,7 +6336,8 @@ impl Font {
     /// static font built for that instance.
     ///
     /// For now those are 'Replace Prefix', 'Replace Feature', 'Rename
-    /// Glyphs', then 'Reencode Glyphs'.
+    /// Glyphs', then 'Reencode Glyphs'. Components are then aligned again,
+    /// as Glyphs aligns them when it exports.
     pub fn apply_instance_parameters(&mut self, index: usize) {
         let params = &self.instances[index].custom_parameters;
         let prefix_replacements = params.replace_prefix.clone();
@@ -6296,15 +6346,15 @@ impl Font {
         let renames = params.rename_glyphs.clone().unwrap_or_default();
         let reencodings = params.reencode_glyphs.clone().unwrap_or_default();
         let removed_glyphs = params.remove_glyphs.clone();
+        let decomposed_glyphs = params.decompose_glyphs.clone();
         self.replace_prefixes(&prefix_replacements);
         self.replace_features(&feature_replacements);
         self.remove_features(&removed_features);
         let renames = self.expand_glyph_renames(&renames);
-        if !renames.is_empty() {
-            self.keep_removed_components(&removed_glyphs);
-        }
+        self.keep_decomposed_drawings(&decomposed_glyphs, &renames);
         self.rename_glyphs(&renames);
         self.reencode_glyphs(reencodings);
+        self.realign_components();
         // last, so that a name a rename swapped a drawing into is what goes
         self.remove_glyphs(&removed_glyphs);
         self.update_automatic_features();
@@ -6534,26 +6584,30 @@ impl Font {
     ///
     /// The layers (outlines, components, widths and anchors) move, and so do
     /// the categories, kerning groups and kerning exceptions; see
-    /// [`Glyph::swap_data`] for what stays with the name. The components of
-    /// the swapped glyphs are renamed along with them: with `a.sc=a`, where
-    /// `a.sc` is `a` moved down, `a` becomes `a.sc` moved down, not a
-    /// composite of itself. Other glyphs keep their components by name, and
-    /// so show the swapped drawing.
+    /// [`Glyph::swap_data`] for what stays with the name.
     ///
     /// When the font has `a` but no `b`, `a` is renamed `b`, as Glyphs does
     /// (`*.cv02=*.ss03` makes `a.ss03` from `a.cv02`): the glyph
     /// keeps its drawing, codepoints and categories, components and kerning
     /// that named it name it anew, and it exports under its new name, with
     /// no production name, as in Glyphs' exports.
+    ///
+    /// A glyph the renames give a new name, swapped or moved, keeps the
+    /// drawings of its components: they are renamed along with the glyphs
+    /// they use. With `a.sc=a`, where `a.sc` is `a` moved down, `a` becomes
+    /// `a.sc` moved down, not a composite of itself; with
+    /// `*.cv01.ss02=*.ss02` and `*.cv01=*`, `b.cv01.ss02` made of `a.cv01`
+    /// becomes `b.ss02` made of `a`, the `a.cv01` drawing. Every other glyph
+    /// keeps its components by name, and so shows the drawing now under
+    /// that name. Both are what Glyphs 3.5 and 4.1 export.
     fn rename_glyphs(&mut self, renames: &[(SmolStr, SmolStr)]) {
         // for each swapped glyph, the name its drawing had before
         let mut origin: HashMap<SmolStr, SmolStr> = HashMap::new();
         for (a, b) in renames {
             if self.glyphs.contains_key(a) && !self.glyphs.contains_key(b) {
                 self.move_glyph(a, b);
-                if let Some(from) = origin.remove(a) {
-                    origin.insert(b.clone(), from);
-                }
+                let from = origin.remove(a).unwrap_or_else(|| a.clone());
+                origin.insert(b.clone(), from);
                 continue;
             }
             if let Some(missing) = [a, b].into_iter().find(|n| !self.glyphs.contains_key(*n)) {
@@ -6597,25 +6651,25 @@ impl Font {
         self.kerning_rtl.rename_glyphs(&new_names);
     }
 
-    /// Keep the drawing a component shows when the instance removes its glyph,
-    /// one that exports in the source, whatever 'Rename Glyphs' then does
-    /// with the name.
+    /// Keep the drawings the glyphs 'Decompose Glyphs' lists have in the
+    /// source, whatever 'Rename Glyphs' then does with the names their
+    /// components use.
     ///
-    /// Glyphs decomposes such a component with the drawing its glyph had in
-    /// the source; the renames apply after: with `*.cv01=*` and a 'Remove
-    /// Glyphs' of `*.cv01`, a `dollar` made of `S.cv01` keeps the `S.cv01`
-    /// drawing, now `S`, where by name it would have the other one. A glyph
-    /// that doesn't export is not one the instance removes: its components
-    /// are decomposed later, by name, like every other component
-    /// ([`Self::rename_glyphs`]), though the instance also lists it.
+    /// Glyphs decomposes them before it renames: with `*.cv01=*` and
+    /// `dollar` made of `S.cv01` in 'Decompose Glyphs', `dollar` keeps the
+    /// `S.cv01` drawing, now `S`, where by name it would show the other one.
     ///
-    /// Each such component is pointed at a copy of the glyph that doesn't
-    /// export, which is decomposed as every component of a glyph that doesn't
-    /// export is. The copy is made of copies too, so nothing a rename does
-    /// reaches the drawing.
-    fn keep_removed_components(&mut self, removed: &[SmolStr]) {
-        const SUFFIX: &str = ".removed-by-instance";
-        let is_removed = |name: &str| removed.iter().any(|pattern| wildcard_match(pattern, name));
+    /// Each component of such a glyph whose drawing a rename reaches is
+    /// pointed at a copy of the glyph it uses, a copy that doesn't export and
+    /// so is decomposed, as every component of a glyph that doesn't export
+    /// is. The copy is made of copies too, so nothing a rename does reaches
+    /// the drawing.
+    fn keep_decomposed_drawings(&mut self, decomposed: &[SmolStr], renames: &[(SmolStr, SmolStr)]) {
+        const SUFFIX: &str = ".before-rename";
+        let renamed: HashSet<&SmolStr> = renames.iter().flat_map(|(a, b)| [a, b]).collect();
+        if renamed.is_empty() {
+            return;
+        }
         let components = |glyph: &Glyph| -> Vec<SmolStr> {
             glyph
                 .layers
@@ -6625,24 +6679,33 @@ impl Font {
                 .map(|component| component.name.clone())
                 .collect()
         };
-        // the removed glyphs other glyphs use, then all they are made of
-        let mut kept: BTreeSet<SmolStr> = self
-            .glyphs
-            .values()
-            .flat_map(components)
-            .filter(|name| is_removed(name) && self.glyphs.get(name).is_some_and(|g| g.export))
-            .collect();
-        let used = kept.clone();
-        let mut pending: Vec<SmolStr> = kept.iter().cloned().collect();
-        while let Some(name) = pending.pop() {
-            for part in components(&self.glyphs[&name]) {
-                if self.glyphs.contains_key(&part) && kept.insert(part.clone()) {
-                    pending.push(part);
+        // what a listed glyph is made of, through every level
+        let made_of = |name: &SmolStr| -> BTreeSet<SmolStr> {
+            let mut parts = BTreeSet::new();
+            let mut pending = vec![name.clone()];
+            while let Some(name) = pending.pop() {
+                let Some(glyph) = self.glyphs.get(&name) else {
+                    continue;
+                };
+                for part in components(glyph) {
+                    if self.glyphs.contains_key(&part) && parts.insert(part.clone()) {
+                        pending.push(part);
+                    }
                 }
+            }
+            parts
+        };
+        let mut listed = Vec::new();
+        let mut kept = BTreeSet::new();
+        for name in decomposed {
+            let parts = made_of(name);
+            if parts.iter().any(|part| renamed.contains(part)) {
+                listed.push(name.clone());
+                kept.extend(parts);
             }
         }
         let copy_name = |name: &SmolStr| SmolStr::from(format!("{name}{SUFFIX}"));
-        let point_at_copies = |glyph: &mut Glyph, names: &BTreeSet<SmolStr>| {
+        let point_at_copies = |glyph: &mut Glyph| {
             for shape in glyph
                 .layers
                 .iter_mut()
@@ -6650,18 +6713,18 @@ impl Font {
                 .flat_map(|layer| layer.shapes.iter_mut())
             {
                 if let Shape::Component(component) = shape
-                    && names.contains(&component.name)
+                    && kept.contains(&component.name)
                 {
                     component.name = copy_name(&component.name);
                 }
             }
         };
-        for glyph in self.glyphs.values_mut() {
-            point_at_copies(glyph, &used);
+        for name in &listed {
+            point_at_copies(self.glyphs.get_mut(name).unwrap());
         }
         for name in &kept {
             let mut copy = self.glyphs[name].clone();
-            point_at_copies(&mut copy, &kept);
+            point_at_copies(&mut copy);
             copy.name = copy_name(name);
             copy.export = false;
             copy.unicode.clear();
@@ -6669,6 +6732,149 @@ impl Font {
             self.glyph_order.push(copy.name.clone());
             self.glyphs.insert(copy.name.clone(), copy);
         }
+    }
+
+    /// Align components again, as Glyphs does when it exports an instance.
+    ///
+    /// A source holds the positions Glyphs' automatic alignment gave its
+    /// components, and the widths it gave the glyphs they make. A rename that
+    /// puts another drawing, of another size, under a component's name
+    /// leaves them stale. A component whose `alignment` is `-1` stays where
+    /// it is; for the others, as Glyphs 3.5 and 4.1 export them:
+    ///
+    /// * A component after the first attaches by anchors. One of its `_x`
+    ///   anchors goes on the `x` anchor of a component before it, or, where
+    ///   the component names an anchor (`top_2`, `#join_top`), its `_top`
+    ///   (`_#join`) goes on that one. One with no anchor to attach to
+    ///   stays where it is. So do all the components of a layer that also
+    ///   has paths, smart components included (they are paths by now):
+    ///   Glyphs 3.5 leaves those where the source puts them.
+    /// * A component that is its glyph's only shape goes to the left edge,
+    ///   and the glyph takes its width, scaled, where it is a letter, or
+    ///   where the glyph is its `.case` variant: `bar.case` holding `bar`,
+    ///   or holding another `.case` glyph, turned or flipped. Other lone
+    ///   components, such as `bar.alt`'s, `bar.case.ss01`'s, or a mark's
+    ///   in a spacing accent, keep the position and width the source gives
+    ///   them.
+    ///
+    /// Glyphs' exports of the synthetic `glyphs3/FG396Oracle.glyphs` show
+    /// each case. Where Glyphs saved its own alignment, this gives the same
+    /// positions back; it changes only what a rename (or an edit outside
+    /// Glyphs) left stale. The glyphs a glyph uses are aligned first, so a
+    /// width a lone component takes is already the aligned one.
+    fn realign_components(&mut self) {
+        let names: Vec<SmolStr> = self.glyphs.keys().cloned().collect();
+        let mut done = HashSet::new();
+        for name in &names {
+            self.realign_glyph(name, &mut done);
+        }
+    }
+
+    fn realign_glyph(&mut self, name: &SmolStr, done: &mut HashSet<SmolStr>) {
+        if !done.insert(name.clone()) {
+            return;
+        }
+        let Some(glyph) = self.glyphs.get(name) else {
+            return;
+        };
+        let parts: Vec<SmolStr> = glyph
+            .layers
+            .iter()
+            .flat_map(Layer::components)
+            .map(|component| component.name.clone())
+            .collect();
+        for part in &parts {
+            self.realign_glyph(part, done);
+        }
+        let realigned: Vec<(usize, Layer)> = self.glyphs[name]
+            .layers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, layer)| Some((index, self.realigned_layer(name, layer)?)))
+            .collect();
+        let glyph = self.glyphs.get_mut(name).unwrap();
+        for (index, layer) in realigned {
+            glyph.layers[index] = layer;
+        }
+    }
+
+    /// `layer` of the glyph `name` with its components aligned, if that
+    /// moves anything; see [`Self::realign_components`].
+    fn realigned_layer(&self, name: &str, layer: &Layer) -> Option<Layer> {
+        const EPSILON: f64 = 1e-9;
+        let layer_of = |glyph: &str| {
+            self.glyphs
+                .get(glyph)?
+                .layers
+                .iter()
+                .find(|other| other.layer_id == layer.layer_id)
+        };
+        let aligned = |component: &Component| component.alignment != Some(-1);
+        if let [Shape::Component(component)] = layer.shapes.as_slice() {
+            let base = layer_of(&component.name)?;
+            let category = self.glyphs[&component.name].category;
+            let [a, b, c, _, e, f] = component.transform.as_coeffs();
+            if !aligned(component)
+                || !lone_component_aligns(name, &component.name, category)
+                || b.abs() > EPSILON
+                || c.abs() > EPSILON
+            {
+                return None;
+            }
+            let width = base.width.0 * a.abs();
+            let x = if a < 0.0 { width } else { 0.0 };
+            if (e - x).abs() < EPSILON && (layer.width.0 - width).abs() < EPSILON {
+                return None;
+            }
+            let mut layer = layer.clone();
+            layer.width = width.into();
+            if let Shape::Component(component) = &mut layer.shapes[0] {
+                component.transform = component.transform.with_translation((x, f).into());
+            }
+            return Some(layer);
+        }
+        if layer
+            .shapes
+            .iter()
+            .any(|shape| matches!(shape, Shape::Path(_)))
+        {
+            return None;
+        }
+        let mut placed: HashMap<SmolStr, Point> = HashMap::new();
+        let mut moved: Vec<(usize, Affine)> = Vec::new();
+        for (index, shape) in layer.shapes.iter().enumerate() {
+            let Shape::Component(component) = shape else {
+                continue;
+            };
+            let Some(base) = layer_of(&component.name) else {
+                continue;
+            };
+            let mut transform = component.transform;
+            if index > 0
+                && aligned(component)
+                && let Some((target, own)) = attachment(component, base, &placed)
+            {
+                let [a, b, c, d, e, f] = transform.as_coeffs();
+                let at = target - Affine::new([a, b, c, d, 0.0, 0.0]) * own;
+                if (at.x - e).abs() > EPSILON || (at.y - f).abs() > EPSILON {
+                    transform = transform.with_translation(at);
+                    moved.push((index, transform));
+                }
+            }
+            for anchor in base.anchors.iter().filter(|a| !a.name.starts_with('_')) {
+                placed.insert(anchor.name.clone(), transform * anchor.pos);
+            }
+        }
+        if moved.is_empty() {
+            return None;
+        }
+        let mut layer = layer.clone();
+        for (index, transform) in moved {
+            if let Shape::Component(component) = &mut layer.shapes[index] {
+                component.transform = transform;
+            }
+        }
+        Some(layer)
     }
 
     /// Give the glyph `from` the name `to`, which no glyph has, in its place
@@ -11739,65 +11945,185 @@ unitsPerEm = 1000;
         assert!(font.glyph_order.iter().all(|name| name != "c.cv01"));
     }
 
-    // A component of a glyph the instance removes keeps the drawing it had in
-    // the source, as Glyphs decomposes it before renaming; other components
-    // follow the name.
-    #[test]
-    fn a_removed_glyphs_components_keep_their_drawing() {
-        let mut font = Font::load_from_string(
-            r#"{
+    fn renamed_font(parameters: &str) -> Font {
+        let mut font = Font::load_from_string(&format!(
+            r#"{{
 .formatVersion = 3;
 familyName = Test;
-fontMaster = ({ id = m01; });
+fontMaster = ({{ id = m01; }});
 glyphs = (
-{ glyphname = S; layers = ({ layerId = m01; width = 1; }); },
-{ glyphname = S.cv01; layers = ({ layerId = m01; width = 2; shapes = ({ ref = bar; }); }); },
-{ glyphname = bar; layers = ({ layerId = m01; width = 3; }); },
-{ glyphname = bar.cv01; layers = ({ layerId = m01; width = 4; }); },
-{ glyphname = dollar; layers = ({ layerId = m01; width = 5; shapes = ({ ref = S.cv01; }); }); },
-{ glyphname = _part; export = 0; layers = ({ layerId = m01; width = 7; }); },
-{ glyphname = _part.cv01; export = 0; layers = ({ layerId = m01; width = 8; }); },
-{ glyphname = lig; layers = ({ layerId = m01; width = 9; shapes = ({ ref = _part.cv01; }); }); },
-{ glyphname = Scaron; layers = ({ layerId = m01; width = 6; shapes = ({ ref = S; }); }); }
+{{ glyphname = S; layers = ({{ layerId = m01; width = 1; }}); }},
+{{ glyphname = S.cv01; layers = ({{ layerId = m01; width = 2; shapes = ({{ ref = bar; }}); }}); }},
+{{ glyphname = bar; layers = ({{ layerId = m01; width = 3; }}); }},
+{{ glyphname = bar.cv01; layers = ({{ layerId = m01; width = 4; }}); }},
+{{ glyphname = dollar; layers = ({{ layerId = m01; width = 5; shapes = ({{ ref = S.cv01; }}); }}); }},
+{{ glyphname = T.cv01.ss02; layers = ({{ layerId = m01; width = 6; shapes = ({{ closed = 1; nodes = ((0,0,l),(1,0,l),(1,1,l)); }}, {{ ref = S.cv01; }}); }}); }}
 );
-instances = ({ name = Regular; customParameters = (
-{ name = "Rename Glyphs"; value = ("*.cv01=*"); },
-{ name = "Remove Glyphs"; value = ("*.cv01"); }
-); });
+instances = ({{ name = Regular; customParameters = ({parameters}); }});
 unitsPerEm = 1000;
-}"#,
-        )
+}}"#
+        ))
         .unwrap();
         font.apply_instance_parameters(0);
-        let refs = |name: &str| -> Vec<SmolStr> {
-            font.glyphs[name].layers[0]
-                .components()
-                .map(|c| c.name.clone())
-                .collect()
-        };
-        // dollar keeps S.cv01 as the source drew it: width 2, made of bar
-        // (width 3), not of what bar is after the swap
-        assert_eq!(refs("dollar"), ["S.cv01.removed-by-instance"]);
-        let kept = &font.glyphs["S.cv01.removed-by-instance"];
+        font
+    }
+
+    fn refs(font: &Font, name: &str) -> Vec<SmolStr> {
+        font.glyphs[name].layers[0]
+            .components()
+            .map(|c| c.name.clone())
+            .collect()
+    }
+
+    // As in Glyphs 3.5's and 4.1's exports: a glyph the renames give a new
+    // name keeps its components' drawings; any other glyph keeps their
+    // names, even where the instance removes the glyph a name now has.
+    #[test]
+    fn a_component_follows_its_name_unless_its_glyph_is_renamed() {
+        let font = renamed_font(
+            r#"{ name = "Rename Glyphs"; value = ("*.cv01.ss02=*.ss02", "*.cv01=*"); },
+{ name = "Remove Glyphs"; value = ("*.cv01"); }"#,
+        );
+        // dollar isn't renamed: it shows what S.cv01 is now, S's drawing
+        assert_eq!(refs(&font, "dollar"), ["S.cv01"]);
+        assert_eq!(width(&font, "S.cv01"), 1.0);
+        // T.cv01.ss02 is moved to T.ss02 and keeps the S.cv01 drawing, now S
+        assert!(!font.glyphs.contains_key("T.cv01.ss02"));
+        assert_eq!(refs(&font, "T.ss02"), ["S"]);
+        assert_eq!(width(&font, "S"), 2.0);
+        // S, swapped with S.cv01, keeps that drawing's bar, now bar.cv01
+        assert_eq!(refs(&font, "S"), ["bar.cv01"]);
+        assert_eq!(width(&font, "bar.cv01"), 3.0);
+    }
+
+    // Glyphs decomposes the glyphs 'Decompose Glyphs' lists before it
+    // renames, so they keep the drawings their components have in the source.
+    #[test]
+    fn decompose_glyphs_keeps_the_source_drawing_through_renames() {
+        let font = renamed_font(
+            r#"{ name = "Decompose Glyphs"; value = (dollar); },
+{ name = "Rename Glyphs"; value = ("*.cv01=*"); },
+{ name = "Remove Glyphs"; value = ("*.cv01"); }"#,
+        );
+        assert_eq!(refs(&font, "dollar"), ["S.cv01.before-rename"]);
+        let kept = &font.glyphs["S.cv01.before-rename"];
         assert!(!kept.export);
         assert_eq!(kept.layers[0].width, 2.0);
-        assert_eq!(
-            refs("S.cv01.removed-by-instance"),
-            ["bar.removed-by-instance"]
+        assert_eq!(refs(&font, "S.cv01.before-rename"), ["bar.before-rename"]);
+        assert_eq!(width(&font, "bar.before-rename"), 3.0);
+        assert!(font.glyph_order.iter().any(|n| n == "bar.before-rename"));
+        // without a rename, nothing is copied
+        let font = renamed_font(r#"{ name = "Decompose Glyphs"; value = (dollar); }"#);
+        assert_eq!(refs(&font, "dollar"), ["S.cv01"]);
+        assert!(!font.glyphs.contains_key("S.cv01.before-rename"));
+    }
+
+    fn aligned_font(glyphs: &str, parameters: &str) -> Font {
+        let mut font = Font::load_from_string(&format!(
+            r#"{{
+.formatVersion = 3;
+familyName = Test;
+fontMaster = ({{ id = m01; }});
+glyphs = (
+{glyphs}
+);
+instances = ({{ name = Regular; customParameters = ({parameters}); }});
+unitsPerEm = 1000;
+}}"#
+        ))
+        .unwrap();
+        font.apply_instance_parameters(0);
+        font
+    }
+
+    fn offset(font: &Font, glyph: &str, index: usize) -> (f64, f64) {
+        let Shape::Component(component) = &font.glyphs[glyph].layers[0].shapes[index] else {
+            panic!("{glyph}'s shape {index} is not a component");
+        };
+        let [.., x, y] = component.transform.as_coeffs();
+        (x, y)
+    }
+
+    // A ligature of parts joined by anchors, whose parts a rename swaps for
+    // narrower ones: Glyphs attaches each part again, by the anchor it names
+    // where it names one.
+    #[test]
+    fn components_attach_again_by_anchors_after_a_rename() {
+        let font = aligned_font(
+            r##"{ glyphname = _left; export = 0; layers = ({ layerId = m01; width = 500; anchors = ({ name = "#join"; pos = (500,100); }, { name = "#join_top"; pos = (400,700); }); }); },
+{ glyphname = _left.ss01; export = 0; layers = ({ layerId = m01; width = 300; anchors = ({ name = "#join"; pos = (300,90); }, { name = "#join_top"; pos = (250,600); }); }); },
+{ glyphname = _right; export = 0; layers = ({ layerId = m01; width = 400; anchors = ({ name = "_#join"; pos = (0,100); }); }); },
+{ glyphname = _top; export = 0; layers = ({ layerId = m01; width = 200; anchors = ({ name = "_#join"; pos = (20,0); }); }); },
+{ glyphname = lig; layers = ({ layerId = m01; width = 900; shapes = (
+  { alignment = -1; pos = (10,0); ref = _left; },
+  { pos = (510,0); ref = _right; },
+  { anchor = "#join_top"; pos = (390,700); ref = _top; }
+); }); },
+{ glyphname = lig.fixed; layers = ({ layerId = m01; width = 900; shapes = (
+  { alignment = -1; pos = (10,0); ref = _left; },
+  { alignment = -1; pos = (510,0); ref = _right; }
+); }); }"##,
+            r#"{ name = "Rename Glyphs"; value = ("*.ss01=*"); }"#,
         );
-        assert_eq!(font.glyphs["bar.removed-by-instance"].layers[0].width, 3.0);
-        assert!(
-            font.glyph_order
-                .iter()
-                .any(|n| n == "bar.removed-by-instance")
+        // _left is now 300 wide, its #join at (300,90) and #join_top at (250,600)
+        assert_eq!(offset(&font, "lig", 0), (10.0, 0.0), "alignment -1 stays");
+        assert_eq!(offset(&font, "lig", 1), (310.0, -10.0));
+        assert_eq!(offset(&font, "lig", 2), (240.0, 600.0));
+        assert_eq!(width(&font, "lig"), 900.0, "the width stays");
+        assert_eq!(offset(&font, "lig.fixed", 1), (510.0, 0.0));
+    }
+
+    // Glyphs leaves the components of a layer that also has paths where
+    // they are, though their anchors no longer meet.
+    #[test]
+    fn components_beside_a_path_stay_where_they_are() {
+        let font = aligned_font(
+            r##"{ glyphname = _left; export = 0; layers = ({ layerId = m01; width = 500; anchors = ({ name = "#join"; pos = (500,100); }); }); },
+{ glyphname = _left.ss01; export = 0; layers = ({ layerId = m01; width = 300; anchors = ({ name = "#join"; pos = (300,90); }); }); },
+{ glyphname = _right; export = 0; layers = ({ layerId = m01; width = 400; anchors = ({ name = "_#join"; pos = (0,100); }); }); },
+{ glyphname = lig; layers = ({ layerId = m01; width = 900; shapes = (
+  { alignment = -1; pos = (10,0); ref = _left; },
+  { pos = (510,0); ref = _right; },
+  { closed = 1; nodes = ((0,0,l),(900,0,l),(900,10,l),(0,10,l)); }
+); }); }"##,
+            r#"{ name = "Rename Glyphs"; value = ("*.ss01=*"); }"#,
         );
-        // Scaron follows the name S, which now has S.cv01's drawing
-        assert_eq!(refs("Scaron"), ["S"]);
-        assert_eq!(font.glyphs["S"].layers[0].width, 2.0);
-        // _part.cv01 doesn't export, so it isn't one the instance removes:
-        // lig follows the name, which now has _part's drawing
-        assert_eq!(refs("lig"), ["_part.cv01"]);
-        assert_eq!(font.glyphs["_part.cv01"].layers[0].width, 7.0);
+        assert_eq!(offset(&font, "lig", 1), (510.0, 0.0));
+    }
+
+    // A component that is its glyph's only shape is aligned where the glyph
+    // is its `.case` variant, or where it is a letter; as in Glyphs' exports
+    // of glyphs3/FG396Oracle.glyphs.
+    #[test]
+    fn a_lone_component_aligns_in_a_case_variant_or_a_letter() {
+        let font = aligned_font(
+            r#"{ glyphname = bar; unicode = 124; layers = ({ layerId = m01; width = 600; }); },
+{ glyphname = bar.case; layers = ({ layerId = m01; width = 700; shapes = ({ pos = (10,100); ref = bar; }); }); },
+{ glyphname = bar.alt; layers = ({ layerId = m01; width = 700; shapes = ({ pos = (10,100); ref = bar; }); }); },
+{ glyphname = bar.case.ss01; layers = ({ layerId = m01; width = 700; shapes = ({ pos = (10,100); ref = bar; }); }); },
+{ glyphname = barright.case; layers = ({ layerId = m01; width = 700; shapes = ({ angle = 180; pos = (700,800); ref = bar.case; }); }); },
+{ glyphname = barflip.case; layers = ({ layerId = m01; width = 700; shapes = ({ pos = (700,0); ref = bar.case; scale = (-1,1); }); }); },
+{ glyphname = bar.case.fixed; layers = ({ layerId = m01; width = 700; shapes = ({ alignment = -1; pos = (10,100); ref = bar; }); }); },
+{ glyphname = S; unicode = 83; layers = ({ layerId = m01; width = 1000; }); },
+{ glyphname = dollar; unicode = 36; layers = ({ layerId = m01; width = 1100; shapes = ({ pos = (50,0); ref = S; }); }); }"#,
+            "",
+        );
+        for (glyph, at, advance) in [
+            ("bar.case", (0.0, 100.0), 600.0),
+            ("bar.alt", (10.0, 100.0), 700.0),
+            ("bar.case.ss01", (10.0, 100.0), 700.0),
+            // turned and flipped copies of bar.case take its aligned width
+            ("barright.case", (600.0, 800.0), 600.0),
+            ("barflip.case", (600.0, 0.0), 600.0),
+            ("bar.case.fixed", (10.0, 100.0), 700.0),
+            ("dollar", (0.0, 0.0), 1000.0),
+        ] {
+            assert_eq!(
+                (offset(&font, glyph, 0), width(&font, glyph)),
+                (at, advance),
+                "{glyph}"
+            );
+        }
     }
 
     #[test]

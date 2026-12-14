@@ -3560,6 +3560,103 @@ mod tests {
         }
     }
 
+    /// One glyph of a static TrueType export: advance, bounds, composite.
+    type ExportedGlyph = (u16, [i32; 4], bool);
+
+    /// Glyphs' own TrueType export of an instance of glyphs3/FG396Oracle.glyphs
+    /// (`version` "g35" or "g41"), by glyph name in the font.
+    fn glyphs_app_export(version: &str, instance: &str) -> BTreeMap<String, ExportedGlyph> {
+        let path = testdata_dir().join("glyphs3/FG396Oracle-glyphs-exports.txt");
+        let text = fs::read_to_string(path).unwrap();
+        let header = format!("== FG396Oracle-{instance}.{version}.ttf");
+        let mut lines = text.lines().skip_while(|line| *line != header).skip(1);
+        let mut glyphs = BTreeMap::new();
+        for line in lines.by_ref().take_while(|line| line.starts_with("  ")) {
+            // `  name  adv 600 bounds [100, 0, 500, 700] outline c1`
+            let (name, rest) = line.trim().split_once(' ').unwrap();
+            let advance = rest.split_whitespace().nth(1).unwrap().parse().unwrap();
+            let bounds = &rest[rest.find('[').unwrap() + 1..rest.find(']').unwrap()];
+            let bounds: Vec<i32> = bounds.split(", ").map(|v| v.parse().unwrap()).collect();
+            let composite = rest.contains(" composite ");
+            glyphs.insert(
+                name.to_string(),
+                (advance, bounds.try_into().unwrap(), composite),
+            );
+        }
+        assert!(!glyphs.is_empty(), "no {header}");
+        glyphs
+    }
+
+    // Each instance of a synthetic source built as Glyphs builds it, checked
+    // against Glyphs 3.5's own TrueType export of it, glyph by glyph: the
+    // components Glyphs aligns again, the drawing a renamed component shows,
+    // and what a static TrueType decomposes. Where Glyphs 3.5 and 4.1
+    // disagree the test says which one fontc follows.
+    #[rstest]
+    #[case("Regular")]
+    #[case("Renamed")]
+    #[case("RenamedSS")]
+    #[case("RenamedRemoved")]
+    #[case("Kept")]
+    fn glyphs_static_instance_builds_what_glyphs_exports(#[case] instance: &str) {
+        let mut result = TestCompile::new_with_source_options(
+            "glyphs3/FG396Oracle.glyphs",
+            &SourceOptions {
+                instance: Some(format!("FG396Oracle {instance}")),
+                ..Default::default()
+            },
+            |options| options,
+        );
+        result.run();
+        let font = result.font();
+        let post = font.post().unwrap();
+        let glyf = font.glyf().unwrap();
+        let loca = font.loca(None).unwrap();
+        let hmtx = font.hmtx().unwrap();
+        let mut ours = BTreeMap::new();
+        for gid in 0..font.maxp().unwrap().num_glyphs() {
+            let gid = GlyphId16::new(gid);
+            let name = post.glyph_name(gid).unwrap().to_string();
+            if name == ".notdef" || name == "space" {
+                continue;
+            }
+            let glyph = loca.get_glyf(gid.into(), &glyf).unwrap().unwrap();
+            let bounds =
+                [glyph.x_min(), glyph.y_min(), glyph.x_max(), glyph.y_max()].map(i32::from);
+            let composite = matches!(glyph, write_fonts::read::tables::glyf::Glyph::Composite(_));
+            ours.insert(name, (hmtx.advance(gid.into()).unwrap(), bounds, composite));
+        }
+        let g35 = glyphs_app_export("g35", instance);
+        let g41 = glyphs_app_export("g41", instance);
+        assert_eq!(
+            ours.keys().collect::<Vec<_>>(),
+            g35.keys().collect::<Vec<_>>(),
+            "the glyphs"
+        );
+        for (name, &(advance, bounds, composite)) in &g35 {
+            let mut expected = (advance, bounds, composite);
+            // Glyphs 3.5 puts a turned copy of a glyph it doesn't align
+            // 800 units low, its own `pos` y lost; 4.1 and fontc keep it
+            if name.starts_with("pipeR.case.") {
+                expected.1 = g41[name].1;
+            }
+            // Glyphs decomposes a glyph made of the same component twice, the
+            // copies overlapping, even with Keep Transformed Components; fontc
+            // keeps a composite unless a component is transformed. The
+            // outlines are the same.
+            if name == "uni21C8" || (instance == "Kept" && name == "arrowupdn") {
+                expected.2 = ours[name].2;
+            }
+            assert_eq!(ours[name], expected, "{instance}: {name}");
+        }
+        // Glyphs 4.1 gives an aligned `.case` glyph that a rename made zero
+        // advance, its drawing moved half its width left; fontc follows 3.5
+        if instance == "Renamed" {
+            assert_eq!(g41["pipe.case"].0, 0);
+            assert_eq!(ours["pipe.case"].0, 600);
+        }
+    }
+
     fn compile_color_instance(instance: &str, flavor_otf: bool) -> TestCompile {
         let mut result = TestCompile::new_with_source_options(
             "glyphs3/ColorExportParameters.glyphs",

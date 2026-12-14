@@ -1,0 +1,468 @@
+{
+.appVersion = "3343";
+.formatVersion = 3;
+familyName = FG396Oracle;
+fontMaster = (
+{
+id = m01;
+name = Regular;
+}
+);
+glyphs = (
+{
+glyphname = space;
+layers = (
+{
+layerId = m01;
+shapes = (
+
+);
+width = 300;
+}
+);
+unicode = 32;
+},
+{
+glyphname = bar;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+closed = 1;
+nodes = (
+(100,0,l),
+(500,0,l),
+(500,700,l),
+(100,700,l)
+);
+}
+);
+width = 600;
+}
+);
+unicode = 124;
+},
+{
+glyphname = bar.case;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+pos = (10,100);
+ref = bar;
+}
+);
+width = 700;
+}
+);
+},
+{
+glyphname = bar.case.ss01;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+pos = (10,100);
+ref = bar;
+}
+);
+width = 700;
+}
+);
+},
+{
+glyphname = bar.alt;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+pos = (10,100);
+ref = bar;
+}
+);
+width = 700;
+}
+);
+},
+{
+glyphname = stick;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+pos = (10,100);
+ref = bar;
+}
+);
+width = 700;
+}
+);
+},
+{
+glyphname = barright.case;
+metricLeft = "=|bar.case";
+metricRight = "=|bar.case";
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+angle = 180;
+pos = (700,800);
+ref = bar.case;
+}
+);
+width = 700;
+}
+);
+},
+{
+glyphname = barright2.case;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+angle = 180;
+pos = (700,800);
+ref = bar.case;
+}
+);
+width = 700;
+}
+);
+},
+{
+glyphname = barflip.case;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+pos = (700,0);
+ref = bar.case;
+scale = (-1,1);
+}
+);
+width = 700;
+}
+);
+},
+{
+glyphname = pipe;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+closed = 1;
+nodes = (
+(100,0,l),
+(500,0,l),
+(500,700,l),
+(100,700,l)
+);
+}
+);
+width = 600;
+}
+);
+unicode = 166;
+},
+{
+glyphname = pipe.case.cv02;
+metricWidth = "paren.case.cv02";
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+pos = (10,100);
+ref = pipe;
+}
+);
+width = 700;
+}
+);
+},
+{
+glyphname = pipeR.case.cv02;
+metricLeft = "=|pipe.case.cv02";
+metricRight = "=|pipe.case.cv02";
+metricWidth = "paren.case.cv02";
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+angle = 180;
+pos = (700,800);
+ref = pipe.case.cv02;
+}
+);
+width = 700;
+}
+);
+},
+{
+glyphname = paren.case.cv02;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+closed = 1;
+nodes = (
+(100,0,l),
+(500,0,l),
+(500,700,l),
+(100,700,l)
+);
+}
+);
+width = 700;
+}
+);
+},
+{
+glyphname = S;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+closed = 1;
+nodes = (
+(100,0,l),
+(300,0,l),
+(300,700,l),
+(100,700,l)
+);
+}
+);
+width = 600;
+}
+);
+unicode = 83;
+},
+{
+glyphname = S.cv01;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+closed = 1;
+nodes = (
+(100,0,l),
+(900,0,l),
+(900,300,l),
+(100,300,l)
+);
+}
+);
+width = 1000;
+}
+);
+},
+{
+glyphname = dollar;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+pos = (50,0);
+ref = S.cv01;
+}
+);
+width = 1100;
+}
+);
+unicode = 36;
+},
+{
+glyphname = arrow;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+closed = 1;
+nodes = (
+(250,0,l),
+(350,0,l),
+(350,400,l),
+(500,400,l),
+(300,700,l),
+(100,400,l),
+(250,400,l)
+);
+}
+);
+width = 600;
+}
+);
+unicode = 8593;
+},
+{
+glyphname = arrowupdn;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+pos = (0,0);
+ref = arrow;
+},
+{
+pos = (0,700);
+ref = arrow;
+scale = (1,-1);
+}
+);
+width = 600;
+}
+);
+unicode = 8597;
+},
+{
+glyphname = arrowright;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+angle = 90;
+pos = (700,0);
+ref = arrow;
+}
+);
+width = 700;
+}
+);
+unicode = 8594;
+},
+{
+glyphname = arrowsmall;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+pos = (0,0);
+ref = arrow;
+scale = (0.5,0.5);
+}
+);
+width = 600;
+}
+);
+unicode = 8595;
+},
+{
+glyphname = arrowhigh;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+pos = (0,50);
+ref = arrow;
+}
+);
+width = 600;
+}
+);
+unicode = 8596;
+},
+{
+glyphname = arrowpair;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+pos = (0,0);
+ref = arrow;
+},
+{
+pos = (300,0);
+ref = arrow;
+}
+);
+width = 900;
+}
+);
+unicode = 8648;
+}
+);
+instances = (
+{
+name = Regular;
+},
+{
+customParameters = (
+{
+name = "Rename Glyphs";
+value = (
+"*.cv02=*",
+"*.cv01=*"
+);
+}
+);
+name = Renamed;
+},
+{
+customParameters = (
+{
+name = "Rename Glyphs";
+value = (
+"*.cv02=*.ss03"
+);
+}
+);
+name = RenamedSS;
+},
+{
+customParameters = (
+{
+name = "Rename Glyphs";
+value = (
+"*.cv01=*"
+);
+},
+{
+name = "Remove Glyphs";
+value = (
+"*.cv01"
+);
+}
+);
+name = RenamedRemoved;
+},
+{
+customParameters = (
+{
+name = "Keep Transformed Components";
+value = 1;
+},
+{
+name = "Decompose Glyphs";
+value = (
+arrowpair
+);
+}
+);
+name = Kept;
+}
+);
+unitsPerEm = 1000;
+versionMajor = 1;
+versionMinor = 0;
+}
